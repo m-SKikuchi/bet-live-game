@@ -1,20 +1,10 @@
+
 {
   "questions": [
     {
-      "id": 1,
+      "_question": "問題文",
       "question": "ワサビシュークリームを引き当てたのは誰でしょう？",
-      "choices": [
-        "幹事1",
-        "幹事2",
-        "幹事3",
-        "幹事4",
-        "幹事5",
-        "幹事6"
-      ]
-    },
-    {
-      "id": 2,
-      "question": "一番ビールを当てるのは誰でしょう？",
+      "_choices": "自由入力時の選択肢",
       "choices": [
         "参加者1",
         "参加者2",
@@ -22,11 +12,49 @@
         "参加者4",
         "参加者5",
         "参加者6"
-      ]
+      ],
+      "_rankCount": "解答形式（1：単一解答、2：2連単、3：3連単）",
+      "rankCount": 1,
+      "_choiceSource": "選択肢の種類（custom：自由入力、participants：参加者から選択）",
+      "choiceSource": "participants",
+      "_participantNumbers": "選択肢にする参加者番号（choiceSource が participants の場合に指定）",
+      "participantNumbers": [],
+      "_participantBetBonus": "被ベットボーナス",
+      "participantBetBonus": 2,
+      "_betDurationSeconds": "締切カウントダウン時間（秒）",
+      "betDurationSeconds": 10,
+      "_oddsVisible": "参加者画面へのオッズ表示（true：表示、false：非表示）",
+      "oddsVisible": true
     },
     {
-      "id": 3,
+      "_question": "問題文",
+      "question": "最も多くビールを当てるのは誰でしょう？",
+      "_choices": "自由入力時の選択肢",
+      "choices": [
+        "参加者1",
+        "参加者2",
+        "参加者3",
+        "参加者4",
+        "参加者5",
+        "参加者6"
+      ],
+      "_rankCount": "解答形式（1：単一解答、2：2連単、3：3連単）",
+      "rankCount": 1,
+      "_choiceSource": "選択肢の種類（custom：自由入力、participants：参加者から選択）",
+      "choiceSource": "custom",
+      "_participantNumbers": "選択肢にする参加者番号（choiceSource が participants の場合に指定）",
+      "participantNumbers": [],
+      "_participantBetBonus": "被ベットボーナス",
+      "participantBetBonus": 0,
+      "_betDurationSeconds": "締切カウントダウン時間（秒）",
+      "betDurationSeconds": 10,
+      "_oddsVisible": "参加者画面へのオッズ表示（true：表示、false：非表示）",
+      "oddsVisible": true
+    },
+    {
+      "_question": "問題文",
       "question": "一番良いと思う品質名言はどれでしょう？",
+      "_choices": "自由入力時の選択肢",
       "choices": [
         "名言1",
         "名言2",
@@ -34,28 +62,68 @@
         "名言4",
         "名言5",
         "名言6"
-      ]
+      ],
+      "_rankCount": "解答形式（1：単一解答、2：2連単、3：3連単）",
+      "rankCount": 1,
+      "_choiceSource": "選択肢の種類（custom：自由入力、participants：参加者から選択）",
+      "choiceSource": "custom",
+      "_participantNumbers": "選択肢にする参加者番号（choiceSource が participants の場合に指定）",
+      "participantNumbers": [],
+      "_participantBetBonus": "被ベットボーナス",
+      "participantBetBonus": 0,
+      "_betDurationSeconds": "締切カウントダウン時間（秒）",
+      "betDurationSeconds": 10,
+      "_oddsVisible": "参加者画面へのオッズ表示（true：表示、false：非表示）",
+      "oddsVisible": false
     },
     {
-      "id": 4,
+      "_question": "問題文",
       "question": "ミニゲームの勝者は誰でしょう？",
+      "_choices": "自由入力時の選択肢",
       "choices": [
         "参加者1",
         "参加者2",
         "参加者3",
-        "参加者4"
-      ]
+        "参加者4",
+        "参加者5",
+        "参加者6"
+      ],
+      "_rankCount": "解答形式（1：単一解答、2：2連単、3：3連単）",
+      "rankCount": 1,
+      "_choiceSource": "選択肢の種類（custom：自由入力、participants：参加者から選択）",
+      "choiceSource": "custom",
+      "_participantNumbers": "選択肢にする参加者番号（choiceSource が participants の場合に指定）",
+      "participantNumbers": [],
+      "_participantBetBonus": "被ベットボーナス",
+      "participantBetBonus": 0,
+      "_betDurationSeconds": "締切カウントダウン時間（秒）",
+      "betDurationSeconds": 10,
+      "_oddsVisible": "参加者画面へのオッズ表示（true：表示、false：非表示）",
+      "oddsVisible": true
     },
     {
-      "id": 5,
+      "_question": "問題文",
       "question": "最終ゲームの勝者は誰でしょう？",
+      "_choices": "自由入力時の選択肢",
       "choices": [
         "参加者1",
         "参加者2",
         "参加者3",
         "参加者4",
         "参加者5"
-      ]
+      ],
+      "_rankCount": "解答形式（1：単一解答、2：2連単、3：3連単）",
+      "rankCount": 3,
+      "_choiceSource": "選択肢の種類（custom：自由入力、participants：参加者から選択）",
+      "choiceSource": "custom",
+      "_participantNumbers": "選択肢にする参加者番号（choiceSource が participants の場合に指定）",
+      "participantNumbers": [],
+      "_participantBetBonus": "被ベットボーナス",
+      "participantBetBonus": 0,
+      "_betDurationSeconds": "締切カウントダウン時間（秒）",
+      "betDurationSeconds": 10,
+      "_oddsVisible": "参加者画面へのオッズ表示（true：表示、false：非表示）",
+      "oddsVisible": true
     }
   ]
 }

@@ -717,3 +717,354 @@ button.compact { width: auto; min-width: 140px; }
   .final-ranking li { grid-template-columns: 3.5rem minmax(0, 1fr); }
   .final-rank-points { grid-column: 2; }
 }
+
+.answer-confirm-area {
+  grid-column: 1 / -1;
+}
+
+.question-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.q-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  background: #334155;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+}
+.q-badge-ranked {
+  background: linear-gradient(135deg, #7c3aed, #db2777);
+  border-color: #f472b6;
+  color: #fff;
+}
+.q-badge-participants {
+  background: #0f766e;
+  border-color: #2dd4bf;
+  color: #f0fdfa;
+}
+.q-badge-bonus {
+  background: #92400e;
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+#questionChoices.compact-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 4px 20px;
+}
+#questionChoices.compact-list li {
+  border-bottom: 1px solid #1e293b;
+  padding: 5px 4px;
+  font-size: 14px;
+}
+
+.rank-slots-box {
+  margin: 12px 0;
+  padding: 12px;
+  border: 2px solid #6366f1;
+  border-radius: 14px;
+  background: rgba(30, 41, 59, 0.85);
+}
+.rank-slots-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-weight: 800;
+  font-size: 14px;
+  color: #e2e8f0;
+}
+.rank-reset-btn {
+  width: auto;
+  min-height: 34px;
+  padding: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.rank-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.rank-slot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 2px solid #475569;
+  border-radius: 12px;
+  background: #0f172a;
+  cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.rank-slot.active {
+  border-color: #fde047;
+  background: #1e1b4b;
+  box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.25);
+}
+.rank-slot.filled {
+  border-color: #a78bfa;
+}
+.rank-slot-badge,
+.rank-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  flex-shrink: 0;
+  background: #475569;
+  color: #fff;
+}
+.rank-1 { background: #eab308; color: #111827; }
+.rank-2 { background: #cbd5e1; color: #0f172a; }
+.rank-3 { background: #d97706; color: #fff; }
+.rank-slot-value {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  color: #f8fafc;
+}
+.rank-slot:not(.filled) .rank-slot-value {
+  color: #94a3b8;
+  font-weight: 500;
+}
+.rank-slot-clear {
+  width: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border-radius: 999px;
+  background: #334155;
+  color: #fff;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.choice.rank-selected-1,
+.odds-card.rank-selected-1 {
+  border-color: #eab308 !important;
+  background: linear-gradient(145deg, #422006, #713f12) !important;
+}
+.choice.rank-selected-2,
+.odds-card.rank-selected-2 {
+  border-color: #cbd5e1 !important;
+  background: linear-gradient(145deg, #1e293b, #475569) !important;
+}
+.choice.rank-selected-3,
+.odds-card.rank-selected-3 {
+  border-color: #f97316 !important;
+  background: linear-gradient(145deg, #431407, #9a3412) !important;
+}
+
+.selected-combo-odds {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.7);
+  font-size: 14px;
+  color: #e2e8f0;
+  text-align: center;
+}
+.selected-combo-odds strong {
+  display: inline;
+  margin: 0;
+  color: #fde68a;
+}
+
+.ranked-odds-box {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid #334155;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.75);
+}
+.ranked-odds-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #cbd5e1;
+  margin-bottom: 8px;
+}
+.ranked-odds-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.ranked-odds-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 6px;
+  border-bottom: 1px solid #334155;
+}
+.ranked-odds-list li:last-child {
+  border-bottom: none;
+}
+.ranked-odds-combo {
+  flex: 1 1 180px;
+  font-size: 14px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.ranked-odds-meta {
+  font-size: 13px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.ranked-odds-value {
+  display: inline;
+  margin: 0;
+  font-size: 15px;
+  color: #fde68a;
+  white-space: nowrap;
+}
+.pick-combo-btn {
+  min-height: 34px;
+  padding: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.my-bet-summary {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #22c55e;
+  background: rgba(20, 83, 45, 0.35);
+  color: #dcfce7;
+  font-size: 14px;
+}
+.my-bet-summary strong {
+  display: inline;
+  margin: 0;
+  color: #fde68a;
+}
+
+.participant-source-notice {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px dashed #2dd4bf;
+  border-radius: 12px;
+  background: rgba(15, 118, 110, 0.22);
+  color: #ccfbf1;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.participant-source-notice strong {
+  display: inline;
+  margin: 0;
+  color: #fde68a;
+}
+
+.participant-picker {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid #2dd4bf;
+  border-radius: 12px;
+  background: rgba(15, 118, 110, 0.14);
+}
+.participant-picker-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ccfbf1;
+}
+.participant-picker-header strong {
+  display: inline;
+  margin: 0;
+  color: #fde68a;
+}
+.participant-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.participant-picker-actions button {
+  min-width: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.participant-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.participant-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #475569;
+  border-radius: 10px;
+  background: #1e293b;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.participant-pick-item.is-checked {
+  border-color: #2dd4bf;
+  background: rgba(15, 118, 110, 0.35);
+}
+.participant-pick-item input[type="checkbox"] {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+.participant-pick-name {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.participant-pick-status {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #334155;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.participant-pick-status.joined {
+  background: #065f46;
+  color: #a7f3d0;
+}
+
+
+/* アプリ内・最終結果発表 */
+.announcement-controls { margin-top: 18px; padding: 16px; border: 1px solid var(--border, #475569); border-radius: 14px; display: grid; gap: 12px; }
+.announcement-controls label { display: grid; gap: 6px; font-weight: 800; }
+.announcement-ranking { list-style: none; padding: 0; display: grid; gap: 9px; }
+.announcement-ranking li { padding: 14px 16px; border-radius: 12px; background: #172554; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 14px; }
+.announcement-ranking li p { grid-column: 1 / -1; margin: 4px 0 0; padding: 10px; border-radius: 8px; background: #0f172a; color: #fde68a; font-weight: 700; }
+.announcement-rank { color: #fde68a; font-weight: 950; }
+.announcement-top-rank { border: 2px solid #fbbf24; background: linear-gradient(110deg, #713f12, #1e293b) !important; padding: 20px !important; }
+.announcement-top-rank strong { font-size: 1.3em; }
+
+.announcement-comment-presets { display: grid; gap: 10px; margin-top: 8px; }
+.announcement-comment-presets label { display: grid; gap: 5px; font-weight: 700; }
+.announcement-comment-presets textarea { width: 100%; min-height: 56px; resize: vertical; }

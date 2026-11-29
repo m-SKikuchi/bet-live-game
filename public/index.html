@@ -61,11 +61,15 @@
       <div id="carryoverBanner" class="carryover-banner hidden"></div>
 
       <section id="questionArea">
+        <div id="questionBadges" class="question-badges hidden"></div>
         <h2 id="question">問題を読み込み中...</h2>
         <ol id="questionChoices"></ol>
       </section>
 
+      <div id="rankSlotsBox" class="rank-slots-box hidden"></div>
       <div id="choicesBox" class="choices"></div>
+      <div id="rankedOddsBox" class="ranked-odds-box hidden"></div>
+      <div id="myBetSummary" class="my-bet-summary hidden"></div>
 
       <label for="amount">ベット点数 <span id="betLimitHelp" class="help"></span></label>
       <div class="number-stepper">
@@ -85,7 +89,13 @@
       <h1>🏆 最終結果発表まで</h1>
       <p class="final-waiting-message">もうしばらくお待ちください！</p>
       <div class="final-waiting-pulse"><span></span><span></span><span></span></div>
-      <p>外部での優勝者発表をお楽しみください。</p>
+      <p>主催者による結果発表をお待ちください。</p>
+    </section>
+    <section id="liveAnnouncement" class="card final-stage hidden" aria-live="polite">
+      <div class="final-stage-kicker">BET LIVE / FINAL RANKING</div>
+      <h1>🏆 最終結果発表</h1>
+      <p>最下位から順に発表します！</p>
+      <ol id="announcementRanking" class="announcement-ranking"></ol>
     </section>
     <section id="finalResults" class="card final-results hidden">
       <div class="final-stage-kicker">BET LIVE / FINAL RESULTS</div>

@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +16,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const QUESTIONS_FILE = path.join(__dirname, "questions.json");
 const ROOMS_FILE = path.join(DATA_DIR, "rooms.json");
 const PARTICIPANTS_FILE = path.join(DATA_DIR, "participant-data.json");
+const ANNOUNCEMENT_SETTINGS_FILE = path.join(__dirname, "announcement-settings.json");
 const CSV_DIR = path.join(DATA_DIR, "csv");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -34,23 +35,6 @@ function loadQuestions() {
         throw new Error("questions.json に問題がありません");
     }
 
-    for (const [index, question] of data.questions.entries()) {
-        if (
-            !question ||
-            typeof question.question !== "string" ||
-            !question.question.trim() ||
-            !Array.isArray(question.choices) ||
-            question.choices.length < 2 ||
-            question.choices.some(choice =>
-                typeof choice !== "string" || !choice.trim()
-            )
-        ) {
-            throw new Error(
-                `問題データの形式が不正です: ${question?.id ?? index + 1}`
-            );
-        }
-    }
-
     return normalizeQuestions(data.questions);
 }
 
@@ -60,13 +44,41 @@ function normalizeQuestions(items) {
     }
     return items.map((item, index) => {
         const question = String(item?.question ?? "").trim().slice(0, 300);
-        const choices = Array.isArray(item?.choices)
-            ? item.choices.map(choice => String(choice ?? "").trim().slice(0, 120))
-            : [];
         if (!question) throw new Error(`問題${index + 1}の問題文を入力してください`);
-        if (choices.length < 2 || choices.length > 10 || choices.some(choice => !choice)) {
-            throw new Error(`問題${index + 1}の選択肢は2個以上10個以下にしてください`);
+
+        const choiceSource = item?.choiceSource === "participants" ? "participants" : "custom";
+
+        let rankCount = 1;
+        if (item?.rankCount !== undefined && item?.rankCount !== null && item?.rankCount !== "") {
+            rankCount = Number(item.rankCount);
+            if (!Number.isInteger(rankCount) || rankCount < 1 || rankCount > 5) {
+                throw new Error(`問題${index + 1}の解答順位数は1～5の整数にしてください`);
+            }
         }
+
+        let choices = [];
+        let participantNumbers = [];
+        let participantBetBonus = 0;
+        if (choiceSource === "custom") {
+            choices = Array.isArray(item?.choices)
+                ? item.choices.map(choice => String(choice ?? "").trim().slice(0, 120))
+                : [];
+            const minChoices = Math.max(2, rankCount);
+            if (choices.length < minChoices || choices.length > 10 || choices.some(choice => !choice)) {
+                throw new Error(`問題${index + 1}の選択肢は${minChoices}個以上10個以下にしてください`);
+            }
+        } else {
+            participantNumbers = Array.isArray(item?.participantNumbers)
+                ? [...new Set(item.participantNumbers.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b)
+                : [];
+            if (item?.participantBetBonus !== undefined && item?.participantBetBonus !== null && item?.participantBetBonus !== "") {
+                participantBetBonus = Number(item.participantBetBonus);
+                if (!Number.isInteger(participantBetBonus) || participantBetBonus < 0 || participantBetBonus > 100000) {
+                    throw new Error(`問題${index + 1}の被ベットボーナスは0～100000の整数にしてください`);
+                }
+            }
+        }
+
         let betDurationSeconds = 10;
         if (item?.betDurationSeconds !== undefined && item?.betDurationSeconds !== null && item?.betDurationSeconds !== "") {
             betDurationSeconds = Number(item.betDurationSeconds);
@@ -75,7 +87,7 @@ function normalizeQuestions(items) {
             }
         }
         const oddsVisible = item?.oddsVisible === undefined ? true : Boolean(item.oddsVisible);
-        return { id: index + 1, question, choices, betDurationSeconds, oddsVisible };
+        return { id: index + 1, question, choices, choiceSource, participantNumbers, participantBetBonus, rankCount, betDurationSeconds, oddsVisible };
     });
 }
 
@@ -131,6 +143,34 @@ function writeJson(file, value) {
     fs.renameSync(temporaryFile, file);
 }
 
+function normalizeAnnouncementSettings(value = {}) {
+    const topN = Math.max(1, Math.min(100, Math.floor(Number(value.topN) || 3)));
+    const comments = {};
+    if (value.comments && typeof value.comments === "object" && !Array.isArray(value.comments)) {
+        for (const [key, comment] of Object.entries(value.comments)) {
+            const rank = Number(key);
+            if (Number.isInteger(rank) && rank >= 1 && rank <= 100) {
+                comments[String(rank)] = String(comment ?? "").slice(0, 300);
+            }
+        }
+    }
+    return { topN, comments };
+}
+
+function loadAnnouncementSettings() {
+    let data;
+    try {
+        data = JSON.parse(fs.readFileSync(ANNOUNCEMENT_SETTINGS_FILE, "utf8"));
+    } catch (error) {
+        throw new Error(`announcement-settings.json を読み込めません: ${error.message}`);
+    }
+    return normalizeAnnouncementSettings(data);
+}
+
+// questions.json と同じく、プロジェクト直下の管理対象JSONを初期設定として読み込む。
+// 起動時にファイルを自動生成・上書きしない。
+let announcementSettings = loadAnnouncementSettings();
+
 let rooms = readJson(ROOMS_FILE, {});
 let participantStore = readJson(PARTICIPANTS_FILE, {
     nextNumber: 1,
@@ -174,12 +214,14 @@ function migrateData() {
             room.questions.length,
             Math.max(1, Number(room.round) || 1)
         );
+        room.roundChoices = Array.isArray(room.roundChoices) ? room.roundChoices : null;
+        room.roundChoiceParticipantNumbers = Array.isArray(room.roundChoiceParticipantNumbers) ? room.roundChoiceParticipantNumbers : null;
         room.config.rounds = room.questions.length;
         room.config.initialPoints = Math.max(
             1,
             Math.floor(Number(room.config.initialPoints) || 100)
         );
-        room.config.choices = room.questions[room.round - 1]?.choices.length || 2;
+        room.config.choices = getCurrentChoices(room).length || 2;
         room.config.maxBet = Number.isSafeInteger(Number(room.config.maxBet)) && Number(room.config.maxBet) > 0
             ? Number(room.config.maxBet)
             : null;
@@ -257,13 +299,132 @@ function getCurrentQuestion(room) {
     return question;
 }
 
+function getRankCount(question) {
+    return Math.max(1, Number(question?.rankCount) || 1);
+}
+
+function formatParticipantChoice(participant) {
+    return `No.${participant.number} ${participant.name}`;
+}
+
+function getAllParticipantsSorted(room) {
+    return Object.values(room.participants || {})
+        .sort((a, b) => Number(a.number) - Number(b.number));
+}
+
+function getSelectedParticipantsForQuestion(room, question) {
+    if (question?.choiceSource !== "participants") return [];
+    const selectedSet = new Set(
+        Array.isArray(question.participantNumbers)
+            ? question.participantNumbers.map(Number)
+            : []
+    );
+    return getAllParticipantsSorted(room)
+        .filter(participant => selectedSet.has(Number(participant.number)));
+}
+
+function getChoiceParticipantNumbers(room) {
+    const question = getCurrentQuestion(room);
+    if (question?.choiceSource !== "participants") return [];
+    if (!["LOBBY", "QUESTION_READY"].includes(room.status) && Array.isArray(room.roundChoiceParticipantNumbers)) {
+        return room.roundChoiceParticipantNumbers.map(Number);
+    }
+    return getSelectedParticipantsForQuestion(room, question).map(p => Number(p.number));
+}
+
+function resolveChoicesForQuestion(room, question) {
+    if (question?.choiceSource === "participants") {
+        return getSelectedParticipantsForQuestion(room, question).map(formatParticipantChoice);
+    }
+    return [...(question?.choices || [])];
+}
+
+function getCurrentChoices(room) {
+    const question = getCurrentQuestion(room);
+    if (!["LOBBY", "QUESTION_READY"].includes(room.status) && Array.isArray(room.roundChoices) && room.roundChoices.length > 0) {
+        return room.roundChoices;
+    }
+    return resolveChoicesForQuestion(room, question);
+}
+
+function getBetSelection(bet) {
+    if (Array.isArray(bet?.choices) && bet.choices.length > 0) {
+        return bet.choices.map(Number);
+    }
+    if (Number.isInteger(bet?.choice)) {
+        return [bet.choice];
+    }
+    return [];
+}
+
+function getAnswerSelection(room) {
+    if (Array.isArray(room?.answer) && room.answer.length > 0) {
+        return room.answer.map(Number);
+    }
+    if (Number.isInteger(room?.answer)) {
+        return [room.answer];
+    }
+    return null;
+}
+
+function selectionKey(selection) {
+    return Array.isArray(selection) ? selection.join("-") : "";
+}
+
+function formatSelectionText(selection, choices) {
+    if (!Array.isArray(selection) || selection.length === 0) return "";
+    if (selection.length === 1) {
+        const idx = selection[0];
+        return choices[idx] || `選択肢 ${idx + 1}`;
+    }
+    return selection
+        .map((idx, rankIndex) => `${rankIndex + 1}位: ${choices[idx] || `選択肢 ${idx + 1}`}`)
+        .join(" / ");
+}
+
+function normalizeSelection(rawSelection, rankCount, choiceCount) {
+    let arr;
+    if (rankCount === 1) {
+        if (Array.isArray(rawSelection)) {
+            if (rawSelection.length !== 1) throw new Error("選択肢を1つ選択してください");
+            arr = [Number(rawSelection[0])];
+        } else {
+            arr = [Number(rawSelection)];
+        }
+    } else {
+        if (!Array.isArray(rawSelection) || rawSelection.length !== rankCount) {
+            throw new Error(`1位〜${rankCount}位まですべて選択してください`);
+        }
+        arr = rawSelection.map(Number);
+    }
+
+    for (const idx of arr) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= choiceCount) {
+            throw new Error("選択肢が不正です");
+        }
+    }
+    if (new Set(arr).size !== rankCount) {
+        throw new Error("同じ選択肢を複数の順位に重複して選択することはできません");
+    }
+    return arr;
+}
+
 function calculatePool(room) {
     return getRoundBetTotal(room) + (isFinalRound(room) ? room.carryover : 0);
 }
 
 function calculateOdds(room) {
-    const totals = Array(getCurrentQuestion(room).choices.length).fill(0);
-    for (const bet of room.bets) totals[bet.choice] += bet.amount;
+    const question = getCurrentQuestion(room);
+    if (getRankCount(question) > 1) return null;
+
+    const choices = getCurrentChoices(room);
+    const totals = Array(choices.length).fill(0);
+    for (const bet of room.bets) {
+        const selection = getBetSelection(bet);
+        if (selection.length === 1 && selection[0] >= 0 && selection[0] < totals.length) {
+            totals[selection[0]] += bet.amount;
+        }
+    }
 
     const pool = calculatePool(room);
     return totals.map(total =>
@@ -271,13 +432,54 @@ function calculateOdds(room) {
     );
 }
 
+function calculateCombinationOdds(room) {
+    const question = getCurrentQuestion(room);
+    const rankCount = getRankCount(question);
+    if (rankCount <= 1) return null;
+
+    const pool = calculatePool(room);
+    const groups = new Map();
+
+    for (const bet of room.bets) {
+        const selection = getBetSelection(bet);
+        if (selection.length !== rankCount) continue;
+        const key = selectionKey(selection);
+        const existing = groups.get(key);
+        if (existing) {
+            existing.totalAmount += bet.amount;
+            existing.betCount += 1;
+        } else {
+            groups.set(key, {
+                key,
+                choices: selection,
+                totalAmount: bet.amount,
+                betCount: 1
+            });
+        }
+    }
+
+    return [...groups.values()]
+        .map(item => ({
+            ...item,
+            odds: item.totalAmount === 0 ? null : Number((pool / item.totalAmount).toFixed(2))
+        }))
+        .sort((a, b) => b.totalAmount - a.totalAmount || b.betCount - a.betCount);
+}
+
 function createPublicRoomState(room) {
     const question = getCurrentQuestion(room);
+    const rankCount = getRankCount(question);
+    const choices = getCurrentChoices(room);
     const odds = calculateOdds(room);
+    const combinationOdds = calculateCombinationOdds(room);
+    const oddsVisible = question.oddsVisible !== false;
     return {
         code: room.code,
         participantDataName: room.participantDataName,
-        config: room.config,
+        config: {
+            ...room.config,
+            choices: choices.length
+        },
         status: room.status,
         bettingDeadlineAt: room.bettingDeadlineAt || null,
         bettingCountdownStartsAt: room.bettingCountdownStartsAt || null,
@@ -286,29 +488,60 @@ function createPublicRoomState(room) {
         isFinalRound: isFinalRound(room),
         carryover: room.carryover,
         question: question.question,
-        questionChoices: question.choices,
+        choiceSource: question.choiceSource || "custom",
+        participantBetBonus: question.choiceSource === "participants"
+            ? (Number(question.participantBetBonus) || 0)
+            : 0,
+        rankCount,
+        questionChoices: choices,
         participants: Object.values(room.participants)
             .filter(participant => participant.joinedAt !== null)
             .map(participant => ({
                 number: participant.number,
                 name: participant.name,
-                points: participant.points,
+                points: room.status === "ANNOUNCING" ? null : participant.points,
                 joinedAt: participant.joinedAt
             })),
         // 参加者向け状態では、非公開設定のオッズ値自体を送信しない
-        oddsVisible: question.oddsVisible !== false,
-        odds: question.oddsVisible === false ? null : odds,
+        oddsVisible,
+        odds: oddsVisible ? odds : null,
+        combinationOdds: oddsVisible ? combinationOdds : null,
         answer: ["RESULT", "FINISHED"].includes(room.status) ? room.answer : null,
-        lastResult: ["RESULT", "FINISHED"].includes(room.status)
+        lastResult: ["RESULT", "FINISHED", "ANNOUNCING"].includes(room.status)
             ? room.lastResult
-            : null
+            : null,
+        announcement: room.announcement ? {
+            topN: room.announcement.topN,
+            autoUntilRank: room.announcement.autoUntilRank,
+            revealed: room.announcement.revealed || [],
+            pendingCount: (room.announcement.pending || []).length + (room.announcement.autoBatches || []).reduce((sum, batch) => sum + batch.length, 0),
+            autoBatchesRemaining: (room.announcement.autoBatches || []).length
+        } : null
     };
 }
 
 function createHostRoomState(room) {
     const state = createPublicRoomState(room);
     // 主催者には、参加者向けの表示設定にかかわらず常にオッズを送信する
-    return { ...state, odds: calculateOdds(room) };
+    return {
+        ...state,
+        allParticipants: getAllParticipantsSorted(room).map(participant => ({
+            number: participant.number,
+            name: participant.name,
+            points: participant.points,
+            joinedAt: participant.joinedAt
+        })),
+        odds: calculateOdds(room),
+        combinationOdds: calculateCombinationOdds(room),
+        // 主催者向けには個別発表待ちの配列も含め、進捗表示・自動発表用の件数を付与する
+        announcementSettings: structuredClone(announcementSettings),
+        announcement: room.announcement ? {
+            ...room.announcement,
+            pendingCount: (room.announcement.pending || []).length +
+                (room.announcement.autoBatches || []).reduce((sum, batch) => sum + batch.length, 0),
+            autoBatchesRemaining: (room.announcement.autoBatches || []).length
+        } : null
+    };
 }
 
 function emitRoomState(room) {
@@ -324,8 +557,9 @@ function isAllowedTransition(from, to) {
         BETTING_CLOSING: ["BETTING_CLOSED"],
         BETTING_CLOSED: ["ANSWER_SET"],
         ANSWER_SET: ["RESULT"],
-        RESULT: ["QUESTION_READY", "FINAL_WAITING"],
+        RESULT: ["QUESTION_READY", "FINAL_WAITING", "ANNOUNCING"],
         FINAL_WAITING: ["FINISHED"],
+        ANNOUNCING: ["FINISHED"],
         FINISHED: []
     };
     return (transitions[from] || []).includes(to);
@@ -413,6 +647,8 @@ app.post("/api/rooms", async (request, response) => {
                 maxBet
             },
             questions: structuredClone(questionBank),
+            roundChoices: null,
+            roundChoiceParticipantNumbers: null,
             status: "LOBBY",
             bettingDeadlineAt: null,
             bettingCountdownStartsAt: null,
@@ -422,6 +658,7 @@ app.post("/api/rooms", async (request, response) => {
             bets: [],
             answer: null,
             lastResult: null,
+            announcement: null,
             usedKeys: {}
         };
 
@@ -628,13 +865,14 @@ io.on("connection", socket => {
             }
 
             const amount = Number(data.amount);
-            const choice = Number(data.choice);
             if (!Number.isSafeInteger(amount) || amount <= 0) {
                 throw new Error("ベット額が不正です");
             }
-            if (!Number.isInteger(choice) || choice < 0 || choice >= getCurrentQuestion(room).choices.length) {
-                throw new Error("選択肢が不正です");
-            }
+            const question = getCurrentQuestion(room);
+            const rankCount = getRankCount(question);
+            const currentChoices = getCurrentChoices(room);
+            const rawSelection = data.choices !== undefined ? data.choices : data.choice;
+            const selection = normalizeSelection(rawSelection, rankCount, currentChoices.length);
 
             const previousBets = room.bets.filter(
                 bet => bet.participantNumber === participantNumber
@@ -657,7 +895,8 @@ io.on("connection", socket => {
             room.bets.push({
                 id: createId(10),
                 participantNumber,
-                choice,
+                choice: rankCount === 1 ? selection[0] : null,
+                choices: selection,
                 amount,
                 at: Date.now()
             });
@@ -675,6 +914,22 @@ io.on("connection", socket => {
         try {
             const room = roomByHost(data.hostToken);
             if (!room) throw new Error("主催者認証に失敗しました");
+
+            if (data.action === "saveAnnouncementSettings") {
+                announcementSettings = normalizeAnnouncementSettings({
+                    topN: data.topN,
+                    comments: { ...announcementSettings.comments, ...(data.comments || {}) }
+                });
+                writeJson(ANNOUNCEMENT_SETTINGS_FILE, announcementSettings);
+                // 発表中に変更したコメントは、まだ個別発表していない人にも即時反映する。
+                if (room.announcement) {
+                    room.announcement.comments = { ...announcementSettings.comments };
+                    saveAll();
+                }
+                emitRoomState(room);
+                acknowledge({ ok: true, announcementSettings });
+                return;
+            }
 
             if (data.action === "saveQuestions") {
                 if (["FINAL_WAITING", "FINISHED"].includes(room.status)) throw new Error("終了したゲームの問題は編集できません");
@@ -698,9 +953,13 @@ io.on("connection", socket => {
                     if (!after) throw new Error("現在の問題は削除できません");
                     if (!currentEditable &&
                         (before.question !== after.question ||
+                         before.choiceSource !== after.choiceSource ||
+                         before.rankCount !== after.rankCount ||
+                         Number(before.participantBetBonus || 0) !== Number(after.participantBetBonus || 0) ||
+                         JSON.stringify(before.participantNumbers || []) !== JSON.stringify(after.participantNumbers || []) ||
                          JSON.stringify(before.choices) !== JSON.stringify(after.choices) ||
                          before.oddsVisible !== after.oddsVisible)) {
-                        throw new Error("ベット受付開始後は、現在の問題文・選択肢・オッズ表示設定を変更できません。制限時間のみ変更できます。");
+                        throw new Error("ベット受付開始後は、現在の問題文・選択肢・解答形式・ボーナス・オッズ表示設定を変更できません。制限時間のみ変更できます。");
                     }
                 } else if (room.status !== "LOBBY" &&
                     JSON.stringify(updatedQuestions[currentIndex]) !== JSON.stringify(room.questions[currentIndex])) {
@@ -708,7 +967,7 @@ io.on("connection", socket => {
                 }
                 room.questions = updatedQuestions;
                 room.config.rounds = room.questions.length;
-                room.config.choices = getCurrentQuestion(room).choices.length;
+                room.config.choices = getCurrentChoices(room).length;
                 saveAll();
                 emitRoomState(room);
                 acknowledge({ ok: true });
@@ -734,6 +993,33 @@ io.on("connection", socket => {
                 return;
             }
 
+            if (data.action === "revealAutoBatch") {
+                if (room.status !== "ANNOUNCING" || !room.announcement) {
+                    throw new Error("アプリ内結果発表中ではありません");
+                }
+                const batch = room.announcement.autoBatches.shift();
+                if (!batch) throw new Error("自動発表する順位は残っていません");
+                room.announcement.revealed.push(...batch.map(person => ({ ...person, comment: "" })));
+                saveAll();
+                emitRoomState(room);
+                acknowledge({ ok: true, count: batch.length });
+                return;
+            }
+
+            if (data.action === "revealNext") {
+                if (room.status !== "ANNOUNCING" || !room.announcement) {
+                    throw new Error("アプリ内結果発表中ではありません");
+                }
+                const next = room.announcement.pending.shift();
+                if (!next) throw new Error("個別発表する参加者は残っていません");
+                const comment = room.announcement.comments?.[String(next.rank)] || "";
+                room.announcement.revealed.push({ ...next, comment });
+                saveAll();
+                emitRoomState(room);
+                acknowledge({ ok: true });
+                return;
+            }
+
             const actionMap = {
                 start: "QUESTION_READY",
                 startBetting: "BETTING",
@@ -741,6 +1027,7 @@ io.on("connection", socket => {
                 finalize: "RESULT",
                 next: "QUESTION_READY",
                 finish: "FINAL_WAITING",
+                startAnnouncement: "ANNOUNCING",
                 publishFinalResults: "FINISHED"
             };
             const nextStatus = actionMap[data.action];
@@ -752,12 +1039,88 @@ io.on("connection", socket => {
                 throw new Error(`不正な状態遷移: ${room.status} -> ${nextStatus || data.action}`);
             }
 
-            if (data.action === "setAnswer") {
-                const answer = Number(data.answer);
-                if (!Number.isInteger(answer) || answer < 0 || answer >= getCurrentQuestion(room).choices.length) {
-                    throw new Error("正解が不正です");
+            if (data.action === "startAnnouncement") {
+                if (!isFinalRound(room)) throw new Error("最終問題の結果確定後に実行してください");
+                const sorted = Object.values(room.participants)
+                    .filter(p => p.joinedAt !== null)
+                    .sort((a, b) => Number(b.points || 0) - Number(a.points || 0));
+                announcementSettings = normalizeAnnouncementSettings({
+                    topN: data.topN || announcementSettings.topN,
+                    comments: { ...announcementSettings.comments, ...(data.comments || {}) }
+                });
+                writeJson(ANNOUNCEMENT_SETTINGS_FILE, announcementSettings);
+                const topN = Math.max(1, Math.min(sorted.length, announcementSettings.topN));
+                const autoUntilRank = Math.max(topN, Math.min(sorted.length, Number(data.autoUntilRank) || 10));
+                let previousPoints = null;
+                let rank = 0;
+                const ranked = sorted.map((p, index) => {
+                    const points = Number(p.points || 0);
+                    if (points !== previousPoints) rank = index + 1;
+                    previousPoints = points;
+                    return { participantNumber: p.number, name: p.name, points, rank };
+                });
+
+                // 下位は順位帯ごと（10位刻み）にまとめ、上位topNは個別発表する
+                const lower = ranked.filter(person => person.rank > topN);
+                const autoGroups = new Map();
+                for (const person of lower) {
+                    // 指定順位までの最後の区間も、10順位以内のグループに分割する
+                    const groupKey = person.rank <= autoUntilRank
+                        ? `final-${Math.floor((autoUntilRank - person.rank) / 10)}`
+                        : `band-${Math.floor((person.rank - 1) / 10)}`;
+                    if (!autoGroups.has(groupKey)) autoGroups.set(groupKey, []);
+                    autoGroups.get(groupKey).push(person);
                 }
-                room.answer = answer;
+                const autoBatches = [...autoGroups.entries()]
+                    .sort((a, b) => {
+                        const maxA = Math.max(...a[1].map(person => person.rank));
+                        const maxB = Math.max(...b[1].map(person => person.rank));
+                        return maxB - maxA;
+                    })
+                    .map(([, people]) => people.slice().sort((a, b) => b.rank - a.rank));
+                const comments = Object.fromEntries(
+                    Object.entries(announcementSettings.comments)
+                        .filter(([key]) => Number(key) >= 1 && Number(key) <= topN)
+                );
+                room.announcement = {
+                    topN,
+                    autoUntilRank,
+                    comments,
+                    revealed: [],
+                    autoBatches,
+                    pending: ranked.filter(person => person.rank <= topN).slice().reverse()
+                };
+            }
+
+            if (data.action === "startBetting") {
+                const question = getCurrentQuestion(room);
+                const selectedParticipants = question.choiceSource === "participants"
+                    ? getSelectedParticipantsForQuestion(room, question)
+                    : [];
+                const resolvedChoices = question.choiceSource === "participants"
+                    ? selectedParticipants.map(formatParticipantChoice)
+                    : [...(question.choices || [])];
+                const minChoices = Math.max(2, getRankCount(question));
+                if (resolvedChoices.length < minChoices) {
+                    throw new Error(
+                        question.choiceSource === "participants"
+                            ? `選択肢に選んだ参加者が不足しているためベットを開始できません（問題編集で最低 ${minChoices} 名選択してください）`
+                            : `選択肢が不足しているためベットを開始できません（最低 ${minChoices} 個必要です）`
+                    );
+                }
+                room.roundChoices = resolvedChoices;
+                room.roundChoiceParticipantNumbers = question.choiceSource === "participants"
+                    ? selectedParticipants.map(p => Number(p.number))
+                    : null;
+                room.config.choices = resolvedChoices.length;
+            }
+
+            if (data.action === "setAnswer") {
+                const question = getCurrentQuestion(room);
+                const rankCount = getRankCount(question);
+                const choices = getCurrentChoices(room);
+                const selection = normalizeSelection(data.answer, rankCount, choices.length);
+                room.answer = rankCount === 1 ? selection[0] : selection;
             }
 
             if (data.action === "finalize") settle(room);
@@ -767,11 +1130,19 @@ io.on("connection", socket => {
                 clearBettingCloseTimer(room.code);
                 room.bettingDeadlineAt = null;
                 room.round += 1;
+                room.roundChoices = null;
+                room.roundChoiceParticipantNumbers = null;
                 room.bets = [];
                 room.answer = null;
                 room.lastResult = null;
                 room.usedKeys = {};
-                room.config.choices = getCurrentQuestion(room).choices.length;
+                room.config.choices = getCurrentChoices(room).length;
+            }
+
+            if (data.action === "start") {
+                room.roundChoices = null;
+                room.roundChoiceParticipantNumbers = null;
+                room.config.choices = getCurrentChoices(room).length;
             }
 
             if (["start", "startBetting", "next"].includes(data.action)) {
@@ -788,7 +1159,59 @@ io.on("connection", socket => {
     });
 });
 
-function createParticipantChanges(room, payoutByParticipant = new Map()) {
+function calculateParticipantBetBonuses(room) {
+    const question = getCurrentQuestion(room);
+    const bonusPerBettor = question?.choiceSource === "participants"
+        ? Math.max(0, Math.floor(Number(question.participantBetBonus) || 0))
+        : 0;
+    const bonusByParticipant = new Map();
+    const bettorCountByParticipant = new Map();
+    const participantBonuses = [];
+
+    if (bonusPerBettor <= 0) {
+        return { bonusPerBettor: 0, bonusByParticipant, bettorCountByParticipant, participantBonuses };
+    }
+
+    const choiceParticipantNumbers = getChoiceParticipantNumbers(room);
+    const bettorSetsByIndex = choiceParticipantNumbers.map(() => new Set());
+
+    for (const bet of room.bets) {
+        const selection = getBetSelection(bet);
+        for (const choiceIndex of selection) {
+            if (Number.isInteger(choiceIndex) && choiceIndex >= 0 && choiceIndex < bettorSetsByIndex.length) {
+                bettorSetsByIndex[choiceIndex].add(Number(bet.participantNumber));
+            }
+        }
+    }
+
+    choiceParticipantNumbers.forEach((participantNumber, index) => {
+        const bettorCount = bettorSetsByIndex[index].size;
+        const bonusPoints = bettorCount * bonusPerBettor;
+        const participant = participantByNumber(room, participantNumber);
+        if (bonusPoints > 0) {
+            bonusByParticipant.set(participantNumber, bonusPoints);
+        }
+        if (bettorCount > 0) {
+            bettorCountByParticipant.set(participantNumber, bettorCount);
+        }
+        participantBonuses.push({
+            participantNumber,
+            name: participant?.name || "",
+            bettorCount,
+            bonusPerBettor,
+            bonusPoints
+        });
+    });
+
+    return { bonusPerBettor, bonusByParticipant, bettorCountByParticipant, participantBonuses };
+}
+
+function createParticipantChanges(
+    room,
+    payoutByParticipant = new Map(),
+    bonusByParticipant = new Map(),
+    bettorCountByParticipant = new Map()
+) {
     const betTotals = new Map();
     for (const bet of room.bets) {
         betTotals.set(
@@ -797,22 +1220,28 @@ function createParticipantChanges(room, payoutByParticipant = new Map()) {
         );
     }
 
+    const answerKey = selectionKey(getAnswerSelection(room));
+
     return Object.values(room.participants)
         .filter(participant => participant.joinedAt !== null)
         .map(participant => {
             const betAmount = betTotals.get(participant.number) || 0;
             const payout = payoutByParticipant.get(participant.number) || 0;
+            const bonusPoints = bonusByParticipant.get(participant.number) || 0;
+            const bonusBettorCount = bettorCountByParticipant.get(participant.number) || 0;
             return {
                 participantNumber: participant.number,
                 betAmount,
                 payout,
-                change: payout - betAmount,
-                beforePoints: participant.points - payout + betAmount,
+                bonusPoints,
+                bonusBettorCount,
+                change: payout + bonusPoints - betAmount,
+                beforePoints: participant.points - payout - bonusPoints + betAmount,
                 afterPoints: participant.points,
                 points: participant.points,
-                isCorrect: room.bets.some(
+                isCorrect: Boolean(answerKey) && room.bets.some(
                     bet => bet.participantNumber === participant.number &&
-                        bet.choice === room.answer
+                        selectionKey(getBetSelection(bet)) === answerKey
                 )
             };
         });
@@ -864,19 +1293,44 @@ function saveRoundCsvFile(room) {
 
 function settle(room) {
     const roundBetTotal = getRoundBetTotal(room);
-    const winningBets = room.bets.filter(bet => bet.choice === room.answer);
+    const choices = getCurrentChoices(room);
+    const answerSelection = getAnswerSelection(room);
+    const answerKey = selectionKey(answerSelection);
+    const answerChoice = formatSelectionText(answerSelection, choices);
+    const winningBets = answerKey
+        ? room.bets.filter(bet => selectionKey(getBetSelection(bet)) === answerKey)
+        : [];
+
+    // 参加者選択肢の被ベットボーナスは、勝敗やキャリーオーバーに関係なく別途付与する
+    const {
+        bonusPerBettor,
+        bonusByParticipant,
+        bettorCountByParticipant,
+        participantBonuses
+    } = calculateParticipantBetBonuses(room);
+    for (const [participantNumber, bonusPoints] of bonusByParticipant) {
+        const participant = participantByNumber(room, participantNumber);
+        if (participant) participant.points += bonusPoints;
+    }
 
     if (winningBets.length === 0) {
         room.carryover += roundBetTotal;
         room.lastResult = {
             answer: room.answer,
-            answerChoice: getCurrentQuestion(room).choices[room.answer],
+            answerChoice,
             winnerCount: 0,
             pool: 0,
             payouts: [],
             carriedOver: roundBetTotal,
             carryover: room.carryover,
-            participantChanges: createParticipantChanges(room)
+            participantBetBonus: bonusPerBettor,
+            participantBonuses,
+            participantChanges: createParticipantChanges(
+                room,
+                new Map(),
+                bonusByParticipant,
+                bettorCountByParticipant
+            )
         };
         saveRoundCsvFile(room);
         return;
@@ -910,17 +1364,48 @@ function settle(room) {
 
     room.lastResult = {
         answer: room.answer,
-        answerChoice: getCurrentQuestion(room).choices[room.answer],
+        answerChoice,
         winnerCount: payoutByParticipant.size,
         pool: totalPayoutPool,
         appliedCarryover,
         payouts,
         carryover: room.carryover,
-        participantChanges: createParticipantChanges(room, payoutByParticipant)
+        participantBetBonus: bonusPerBettor,
+        participantBonuses,
+        participantChanges: createParticipantChanges(
+            room,
+            payoutByParticipant,
+            bonusByParticipant,
+            bettorCountByParticipant
+        )
     };
     saveRoundCsvFile(room);
 }
 
-server.listen(PORT, "0.0.0.0", () => {
-    console.log(`BET LIVE http://localhost:${PORT}`);
-});
+const isMainModule = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMainModule) {
+    server.listen(PORT, "0.0.0.0", () => {
+        console.log(`BET LIVE http://localhost:${PORT}`);
+    });
+}
+
+export {
+    app,
+    server,
+    io,
+    normalizeQuestions,
+    resolveChoicesForQuestion,
+    getCurrentChoices,
+    getRankCount,
+    getBetSelection,
+    getAnswerSelection,
+    selectionKey,
+    formatSelectionText,
+    normalizeSelection,
+    calculateOdds,
+    calculateCombinationOdds,
+    calculateParticipantBetBonuses,
+    settle,
+    createPublicRoomState,
+    createHostRoomState
+};

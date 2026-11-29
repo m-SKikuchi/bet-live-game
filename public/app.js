@@ -2,7 +2,7 @@
 (() => {
     "use strict";
 
-    const { api, escapeHtml, label, rankParticipants, ordinalRank } = window.GameUI;
+    const { api, escapeHtml, label, rankParticipants, ordinalRank, selectionKey, formatSelectionText, rankModeLabel } = window.GameUI;
     const socket = io();
     const $ = (id) => document.getElementById(id);
 
@@ -11,6 +11,9 @@
     let participantName = "";
     let state = null;
     let selectedChoice = 0;
+    let selectedChoices = [];
+    let activeRankSlot = 0;
+    let myBetSummary = null;
     let betSending = false;
     let previousState = null;
     let overlayTimer = null;
@@ -57,6 +60,7 @@
         socket.on("state", (newState) => {
             previousState = state;
             state = newState;
+            syncSelectionState(previousState, state);
             playStateTransition(previousState, state);
             // サーバーから状態が届いても、ベット要求の応答前に
             // 送信ロックを解除しない（二重送信防止）。
@@ -95,6 +99,7 @@
 
             participantNumber = String(result.participantNumber);
             state = result.state;
+            syncSelectionState(null, state);
 
             localStorage.setItem(`number:${roomCode}`, participantNumber);
             localStorage.setItem(`name:${roomCode}`, participantName);
@@ -138,42 +143,105 @@
         $("meta").textContent = `${state.round}/${state.config?.rounds ?? "-"} ラウンド`;
 
         const waitingFinal = state.status === "FINAL_WAITING";
+        const announcing = state.status === "ANNOUNCING";
         const publishedFinal = state.status === "FINISHED";
-        $("gameMainCard")?.classList.toggle("hidden", waitingFinal || publishedFinal);
-        $("showLoginBtn")?.classList.toggle("hidden", waitingFinal || publishedFinal);
+        $("gameMainCard")?.classList.toggle("hidden", waitingFinal || announcing || publishedFinal);
+        $("showLoginBtn")?.classList.toggle("hidden", waitingFinal || announcing || publishedFinal);
         $("finalWaiting")?.classList.toggle("hidden", !waitingFinal);
+        $("liveAnnouncement")?.classList.toggle("hidden", !announcing);
         $("finalResults")?.classList.toggle("hidden", !publishedFinal);
         if (waitingFinal) showFinalWaiting();
+        if (announcing) renderLiveAnnouncement();
         if (publishedFinal) renderFinalResults();
 
         renderCarryoverNotice();
         renderQuestion();
         renderChoices();
+        renderMyBetSummary();
         renderBetControls();
         renderMessage();
         renderBettingCountdown();
     }
 
+    function syncSelectionState(previous, current) {
+        if (!current) return;
+        const rankCount = Math.max(1, Number(current.rankCount) || 1);
+        const choicesLen = (current.questionChoices || []).length;
+        const prevRankCount = Math.max(1, Number(previous?.rankCount) || 1);
+
+        if (!previous || previous.round !== current.round || current.status === "QUESTION_READY" || prevRankCount !== rankCount) {
+            selectedChoice = 0;
+            selectedChoices = Array(rankCount).fill(null);
+            activeRankSlot = 0;
+        } else {
+            if (!Number.isInteger(selectedChoice) || selectedChoice < 0 || selectedChoice >= choicesLen) {
+                selectedChoice = 0;
+            }
+            if (!Array.isArray(selectedChoices) || selectedChoices.length !== rankCount) {
+                selectedChoices = Array(rankCount).fill(null);
+                activeRankSlot = 0;
+            } else {
+                selectedChoices = selectedChoices.map(idx =>
+                    Number.isInteger(idx) && idx >= 0 && idx < choicesLen ? idx : null
+                );
+                if (!Number.isInteger(activeRankSlot) || activeRankSlot < 0 || activeRankSlot >= rankCount) {
+                    activeRankSlot = 0;
+                }
+            }
+        }
+
+        if (!previous || previous.round !== current.round) {
+            myBetSummary = null;
+        }
+    }
+
     function renderQuestion() {
         const visible = state.status !== "LOBBY";
+        // 参加者画面では解答形式・選択方式・被ベットボーナスの説明バッジを表示しない。
+        const badges = $("questionBadges");
+        if (badges) {
+            badges.innerHTML = "";
+            badges.classList.add("hidden");
+        }
+
         $("question").textContent = visible
             ? (state.question || "")
             : "ゲーム開始までお待ちください。";
 
+        const choices = state.questionChoices || [];
+        $("questionChoices").classList.toggle("compact-list", choices.length > 6);
         $("questionChoices").innerHTML = visible
-            ? (state.questionChoices || [])
-                .map(choice => `<li>${escapeHtml(choice)}</li>`)
-                .join("")
+            ? choices.map(choice => `<li>${escapeHtml(choice)}</li>`).join("")
             : "";
     }
 
     function renderChoices() {
         const choices = state.questionChoices || [];
+        const rankCount = Math.max(1, Number(state.rankCount) || 1);
         const canSelect = ["BETTING", "BETTING_CLOSING"].includes(state.status);
+        const rankSlotsBox = $("rankSlotsBox");
+        const rankedOddsBox = $("rankedOddsBox");
 
-        $("choicesBox").innerHTML = state.status === "LOBBY"
-            ? ""
-            : choices.map((choice, index) => `
+        if (state.status === "LOBBY") {
+            rankSlotsBox?.classList.add("hidden");
+            if (rankSlotsBox) rankSlotsBox.innerHTML = "";
+            rankedOddsBox?.classList.add("hidden");
+            if (rankedOddsBox) rankedOddsBox.innerHTML = "";
+            $("choicesBox").innerHTML = "";
+            return;
+        }
+
+        if (rankCount === 1) {
+            rankSlotsBox?.classList.add("hidden");
+            if (rankSlotsBox) rankSlotsBox.innerHTML = "";
+            rankedOddsBox?.classList.add("hidden");
+            if (rankedOddsBox) rankedOddsBox.innerHTML = "";
+
+            const emptyNotice = state.choiceSource === "participants" && choices.length === 0
+                ? `<p class="phase-notice">選択肢を設定中です。主催者の設定をお待ちください。</p>`
+                : "";
+
+            $("choicesBox").innerHTML = choices.map((choice, index) => `
                 <button
                     type="button"
                     class="choice ${selectedChoice === index ? "selected" : ""}"
@@ -183,18 +251,165 @@
                     <span class="choice-text">${index + 1}. ${escapeHtml(choice)}</span>
                     ${state.oddsVisible === false ? "" : `<strong class="choice-odds">${escapeHtml(state.odds?.[index] ?? "-")}x</strong>`}
                 </button>
-            `).join("") + (state.status === "QUESTION_READY"
+            `).join("") + emptyNotice + (state.status === "QUESTION_READY"
                 ? `<p class="phase-notice">問題確認中です。主催者の「ベット開始」をお待ちください。</p>`
                 : "");
+
+            $("choicesBox").querySelectorAll("[data-choice-index]").forEach(button => {
+                button.addEventListener("click", () => {
+                    const index = Number(button.dataset.choiceIndex);
+                    if (!["BETTING", "BETTING_CLOSING"].includes(state?.status) || !Number.isInteger(index)) return;
+                    selectedChoice = index;
+                    renderChoices();
+                });
+            });
+            return;
+        }
+
+        // 順位予想モード（2連単・3連単など）
+        if (rankSlotsBox) {
+            rankSlotsBox.classList.remove("hidden");
+            const allFilled = selectedChoices.length === rankCount && selectedChoices.every(v => Number.isInteger(v));
+            const currentKey = allFilled ? selectionKey(selectedChoices) : "";
+            const matchedCombo = allFilled && Array.isArray(state.combinationOdds)
+                ? state.combinationOdds.find(item => item.key === currentKey)
+                : null;
+
+            rankSlotsBox.innerHTML = `
+                <div class="rank-slots-header">
+                    <span>1位〜${rankCount}位を順番に選択</span>
+                    ${canSelect ? `<button type="button" class="secondary rank-reset-btn" data-reset-ranks>リセット</button>` : ""}
+                </div>
+                <div class="rank-slots-grid">
+                    ${Array.from({ length: rankCount }, (_, slotIdx) => {
+                        const chosenIdx = selectedChoices[slotIdx];
+                        const hasValue = Number.isInteger(chosenIdx) && chosenIdx >= 0 && chosenIdx < choices.length;
+                        const isActive = canSelect && activeRankSlot === slotIdx;
+                        return `
+                            <div class="rank-slot ${isActive ? "active" : ""} ${hasValue ? "filled" : ""}" data-rank-slot="${slotIdx}">
+                                <span class="rank-slot-badge rank-${slotIdx + 1}">${slotIdx + 1}位</span>
+                                <span class="rank-slot-value">${hasValue ? escapeHtml(choices[chosenIdx]) : "未選択"}</span>
+                                ${canSelect && hasValue ? `<button type="button" class="rank-slot-clear" data-clear-slot="${slotIdx}" aria-label="${slotIdx + 1}位を解除">×</button>` : ""}
+                            </div>
+                        `;
+                    }).join("")}
+                </div>
+                ${state.oddsVisible !== false && allFilled ? `
+                    <div class="selected-combo-odds">
+                        ${matchedCombo
+                            ? `選択中の組み合わせオッズ：<strong>${escapeHtml(matchedCombo.odds ?? "-")}x</strong>`
+                            : `選択中の組み合わせオッズ：<strong>未ベット</strong>（まだ誰もベットしていません）`}
+                    </div>
+                ` : ""}
+            `;
+
+            rankSlotsBox.querySelector("[data-reset-ranks]")?.addEventListener("click", () => {
+                if (!canSelect) return;
+                selectedChoices = Array(rankCount).fill(null);
+                activeRankSlot = 0;
+                renderChoices();
+            });
+
+            rankSlotsBox.querySelectorAll("[data-clear-slot]").forEach(btn => {
+                btn.addEventListener("click", (event) => {
+                    event.stopPropagation();
+                    if (!canSelect) return;
+                    const slotIdx = Number(btn.dataset.clearSlot);
+                    if (!Number.isInteger(slotIdx)) return;
+                    selectedChoices[slotIdx] = null;
+                    activeRankSlot = slotIdx;
+                    renderChoices();
+                });
+            });
+
+            rankSlotsBox.querySelectorAll("[data-rank-slot]").forEach(slotEl => {
+                slotEl.addEventListener("click", () => {
+                    if (!canSelect) return;
+                    const slotIdx = Number(slotEl.dataset.rankSlot);
+                    if (!Number.isInteger(slotIdx)) return;
+                    activeRankSlot = slotIdx;
+                    renderChoices();
+                });
+            });
+        }
+
+        const emptyNotice = state.choiceSource === "participants" && choices.length === 0
+            ? `<p class="phase-notice">選択肢を設定中です。主催者の設定をお待ちください。</p>`
+            : "";
+
+        $("choicesBox").innerHTML = choices.map((choice, index) => {
+            const assignedRank = selectedChoices.indexOf(index);
+            const hasRank = assignedRank !== -1;
+            return `
+                <button
+                    type="button"
+                    class="choice ${hasRank ? `selected rank-selected-${assignedRank + 1}` : ""}"
+                    data-choice-index="${index}"
+                    ${canSelect ? "" : "disabled"}
+                >
+                    <span class="choice-text">${index + 1}. ${escapeHtml(choice)}</span>
+                    ${hasRank ? `<span class="rank-pill rank-${assignedRank + 1}">${assignedRank + 1}位</span>` : ""}
+                </button>
+            `;
+        }).join("") + emptyNotice + (state.status === "QUESTION_READY"
+            ? `<p class="phase-notice">問題確認中です。主催者の「ベット開始」をお待ちください。</p>`
+            : "");
 
         $("choicesBox").querySelectorAll("[data-choice-index]").forEach(button => {
             button.addEventListener("click", () => {
                 const index = Number(button.dataset.choiceIndex);
                 if (!["BETTING", "BETTING_CLOSING"].includes(state?.status) || !Number.isInteger(index)) return;
-                selectedChoice = index;
+                const existingRank = selectedChoices.indexOf(index);
+                if (existingRank !== -1) {
+                    selectedChoices[existingRank] = null;
+                    activeRankSlot = existingRank;
+                } else {
+                    const targetSlot = (Number.isInteger(activeRankSlot) && activeRankSlot >= 0 && activeRankSlot < rankCount)
+                        ? activeRankSlot
+                        : 0;
+                    selectedChoices[targetSlot] = index;
+                    const nextEmpty = selectedChoices.indexOf(null);
+                    if (nextEmpty !== -1) {
+                        activeRankSlot = nextEmpty;
+                    }
+                }
                 renderChoices();
             });
         });
+
+        if (rankedOddsBox) {
+            const combos = Array.isArray(state.combinationOdds) ? state.combinationOdds : [];
+            if (state.status !== "QUESTION_READY" && state.oddsVisible !== false && combos.length > 0) {
+                rankedOddsBox.classList.remove("hidden");
+                rankedOddsBox.innerHTML = `
+                    <div class="ranked-odds-title">現在の人気組み合わせ・オッズ（上位）</div>
+                    <ul class="ranked-odds-list">
+                        ${combos.slice(0, 10).map(item => `
+                            <li>
+                                <span class="ranked-odds-combo">${escapeHtml(formatSelectionText(item.choices, choices))}</span>
+                                <strong class="ranked-odds-value">${escapeHtml(item.odds ?? "-")}x</strong>
+                            </li>
+                        `).join("")}
+                    </ul>
+                `;
+            } else {
+                rankedOddsBox.classList.add("hidden");
+                rankedOddsBox.innerHTML = "";
+            }
+        }
+    }
+
+    function renderMyBetSummary() {
+        const box = $("myBetSummary");
+        if (!box) return;
+        const activePhase = ["BETTING", "BETTING_CLOSING", "BETTING_CLOSED", "ANSWER_SET"].includes(state?.status);
+        if (activePhase && myBetSummary && myBetSummary.round === state.round) {
+            box.innerHTML = `現在のベット：<strong>${escapeHtml(myBetSummary.text)}</strong>（${Number(myBetSummary.amount || 0).toLocaleString()} pt）`;
+            box.classList.remove("hidden");
+        } else {
+            box.innerHTML = "";
+            box.classList.add("hidden");
+        }
     }
 
     function isFinalRoundState() {
@@ -284,14 +499,18 @@
         const myResult = result.participantChanges?.find(
             item => String(item.participantNumber) === String(participantNumber)
         );
+        const bonusPoints = Number(myResult?.bonusPoints || 0);
+        const bonusText = bonusPoints > 0
+            ? `・被ベットボーナス +${bonusPoints.toLocaleString()} pt`
+            : "";
 
         if (!myResult || Number(myResult.betAmount) === 0) {
-            $("message").textContent = `今回はベットしていません。獲得ポイント：0 pt（${Number(myResult?.beforePoints || 0).toLocaleString()} pt → ${Number(myResult?.afterPoints ?? myResult?.points ?? 0).toLocaleString()} pt）`;
+            $("message").textContent = `今回はベットしていません。獲得ポイント：${bonusPoints.toLocaleString()} pt${bonusText ? `（${bonusText.slice(1)}）` : ""}（${Number(myResult?.beforePoints || 0).toLocaleString()} pt → ${Number(myResult?.afterPoints ?? myResult?.points ?? 0).toLocaleString()} pt）`;
         } else if (myResult.isCorrect) {
             $("message").textContent =
-                `正解！ +${Number(myResult.payout || 0).toLocaleString()} pt（${Number(myResult.beforePoints || 0).toLocaleString()} pt → ${Number(myResult.afterPoints ?? myResult.points ?? 0).toLocaleString()} pt）`;
+                `正解！ +${Number(myResult.payout || 0).toLocaleString()} pt${bonusText}（${Number(myResult.beforePoints || 0).toLocaleString()} pt → ${Number(myResult.afterPoints ?? myResult.points ?? 0).toLocaleString()} pt）`;
         } else {
-            $("message").textContent = `不正解。獲得ポイント：0 pt（${Number(myResult.beforePoints || 0).toLocaleString()} pt → ${Number(myResult.afterPoints ?? myResult.points ?? 0).toLocaleString()} pt）`;
+            $("message").textContent = `不正解。配当：0 pt${bonusText}（${Number(myResult.beforePoints || 0).toLocaleString()} pt → ${Number(myResult.afterPoints ?? myResult.points ?? 0).toLocaleString()} pt）`;
         }
     }
 
@@ -330,8 +549,11 @@
         const details = $("showOverlayDetails");
         if (!details) return;
         const mine = (result.participantChanges || []).find(item => String(item.participantNumber) === String(participantNumber));
+        const bonusLine = mine && Number(mine.bonusPoints || 0) > 0
+            ? `<span>被ベットボーナス（${Number(mine.bonusBettorCount || 0)}人 × ${Number(result.participantBetBonus || 0).toLocaleString()} pt）</span><b>+${Number(mine.bonusPoints).toLocaleString()} pt</b>`
+            : "";
         details.innerHTML = `` +
-            (mine ? `<div class="result-personal-card"><span>獲得・払戻点数</span><strong>${Number(mine.payout || 0).toLocaleString()} pt</strong><span>今回のポイント増減</span><b>${Number(mine.change || 0) > 0 ? "+" : ""}${Number(mine.change || 0).toLocaleString()} pt</b><span>クイズ前 → クイズ後</span><b>${Number(mine.beforePoints || 0).toLocaleString()} pt → ${Number(mine.afterPoints ?? mine.points ?? 0).toLocaleString()} pt</b></div>` : `<div class="result-personal-card">今回の獲得点数：0 pt</div>`);
+            (mine ? `<div class="result-personal-card"><span>獲得・払戻点数</span><strong>${Number(mine.payout || 0).toLocaleString()} pt</strong>${bonusLine}<span>今回のポイント増減</span><b>${Number(mine.change || 0) > 0 ? "+" : ""}${Number(mine.change || 0).toLocaleString()} pt</b><span>クイズ前 → クイズ後</span><b>${Number(mine.beforePoints || 0).toLocaleString()} pt → ${Number(mine.afterPoints ?? mine.points ?? 0).toLocaleString()} pt</b></div>` : `<div class="result-personal-card">今回の獲得点数：0 pt</div>`);
         details.classList.add("visible");
         clearTimeout(overlayTimer);
         overlayTimer = setTimeout(() => {
@@ -387,6 +609,22 @@ function showSpectacle(title, subtitle, kicker) {
         const overlay = $("showOverlay");
         if (overlay) overlay.classList.add("hidden");
         if (overlayTimer) clearTimeout(overlayTimer);
+    }
+
+    function renderLiveAnnouncement() {
+        const announcement = state.announcement || { revealed: [], topN: 3 };
+        const revealed = announcement.revealed || [];
+        $("announcementRanking").innerHTML = revealed.map((person, index) => {
+            const isTop = Number(person.rank) <= Number(announcement.topN || 3);
+            return `<li class="${isTop ? "announcement-top-rank" : ""}">
+                <span class="announcement-rank">${Number(person.rank)}位</span>
+                <strong>${escapeHtml(person.name || `No.${person.participantNumber}`)}</strong>
+                <span>${Number(person.points || 0).toLocaleString()} pt</span>
+                ${person.comment ? `<p>${escapeHtml(person.comment)}</p>` : ""}
+            </li>`;
+        }).join("");
+        const latest = $("announcementRanking")?.lastElementChild;
+        latest?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 
     function renderFinalResults() {
@@ -464,6 +702,31 @@ function showSpectacle(title, subtitle, kicker) {
             return;
         }
 
+        const choices = state.questionChoices || [];
+        const rankCount = Math.max(1, Number(state.rankCount) || 1);
+        let selectionToSend;
+
+        if (rankCount === 1) {
+            if (!Number.isInteger(selectedChoice) || selectedChoice < 0 || selectedChoice >= choices.length) {
+                $("message").textContent = "選択肢を選択してください。";
+                return;
+            }
+            selectionToSend = [selectedChoice];
+        } else {
+            if (
+                !Array.isArray(selectedChoices) ||
+                selectedChoices.length !== rankCount ||
+                selectedChoices.some(idx => !Number.isInteger(idx) || idx < 0 || idx >= choices.length) ||
+                new Set(selectedChoices).size !== rankCount
+            ) {
+                $("message").textContent = `1位〜${rankCount}位まで重複なくすべて選択してください。`;
+                return;
+            }
+            selectionToSend = [...selectedChoices];
+        }
+
+        const selectionLabel = formatSelectionText(selectionToSend, choices);
+
         try {
             betSending = true;
             renderBetControls();
@@ -474,14 +737,22 @@ function showSpectacle(title, subtitle, kicker) {
             socket.emit("bet", {
                 roomCode,
                 participantNumber: Number(participantNumber),
-                choice: selectedChoice,
+                choice: rankCount === 1 ? selectionToSend[0] : undefined,
+                choices: selectionToSend,
                 amount,
                 idempotencyKey
             }, (response) => {
                 betSending = false;
-                $("message").textContent = response?.ok
-                    ? "ベットを更新しました。"
-                    : (response?.error || "ベットに失敗しました。");
+                if (response?.ok) {
+                    myBetSummary = {
+                        round: state.round,
+                        text: selectionLabel,
+                        amount
+                    };
+                    $("message").textContent = `ベットを更新しました（${selectionLabel} / ${amount.toLocaleString()} pt）。`;
+                } else {
+                    $("message").textContent = response?.error || "ベットに失敗しました。";
+                }
                 render();
             });
         } catch (error) {

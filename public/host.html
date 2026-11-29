@@ -86,13 +86,16 @@
         <div id="carryoverBanner" class="carryover-banner hidden"></div>
 
         <section id="questionArea">
+          <div id="questionBadges" class="question-badges hidden"></div>
           <h2 id="question">問題を読み込み中...</h2>
           <ol id="questionChoices"></ol>
         </section>
 
         <h2 id="oddsHeading">現在のオッズ</h2>
         <p id="answerSelectHelp" class="help hidden">正解候補のオッズボタンを選択し、内容を確認してから確定してください。</p>
+        <div id="hostRankSlotsBox" class="rank-slots-box hidden"></div>
         <div id="oddsBox" class="choices"></div>
+        <div id="hostRankedOddsBox" class="ranked-odds-box hidden"></div>
 
         <div id="hostButtons" class="grid"></div>
         <p id="hostMessage" class="message" aria-live="polite"></p>
@@ -108,6 +111,29 @@
         </div>
         <ol id="ranking"></ol>
         <pre id="result"></pre>
+        <section id="announcementControls" class="announcement-controls hidden">
+          <h3>アプリ内・最終結果発表</h3>
+          <div id="announcementSetup">
+            <label>下位の自動発表を何位まで続けるか（10位刻み）
+              <input id="announcementAutoUntilRank" type="number" min="1" max="100" value="10">
+            </label>
+            <label>個別発表する人数
+              <input id="announcementTopN" type="number" min="1" max="100" value="3">
+            </label>
+            <div id="announcementCommentPresets" class="announcement-comment-presets"></div>
+            <div class="row announcement-settings-actions">
+              <button id="saveAnnouncementSettingsBtn" type="button" class="secondary">発表設定をJSONに保存</button>
+              <span id="announcementSettingsStatus" class="muted" aria-live="polite"></span>
+            </div>
+            <p class="muted">人数と順位ごとのコメントは announcement-settings.json に保存されます。人数の変更は次回の発表開始時から適用されます。発表中に変更したコメントは、これから個別発表する人に反映されます。</p>
+            <p class="muted">下位は10位刻みの順位帯ごとに約3秒間隔で自動表示します。上位は主催者が1人ずつ発表します。</p>
+          </div>
+          <div id="announcementLiveControls" class="hidden">
+            <p id="announcementProgress"></p>
+            <button id="revealNextBtn" type="button">次の上位者を発表</button>
+            <button id="publishAnnouncementBtn" type="button" class="secondary">最終ランキングを公開して終了</button>
+          </div>
+        </section>
       </div>
     </div>
 
