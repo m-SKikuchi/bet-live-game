@@ -10,6 +10,7 @@
     let roomCode = "";
     let hostToken = "";
     let participantUrl = "";
+    let participantsPageUrl = "";
     let editableQuestions = [];
     let activeTabId = "tab-control";
     let previousState = null;
@@ -22,6 +23,9 @@
     let activeAnswerRankSlot = 0;
     let autoAnnouncementTimer = null;
     let lastAnnouncementSettingsKey = "";
+    let lastAnnouncementRevealCount = 0;
+    let announcementSpotlight = null;
+    let announcementSpotlightTimer = null;
 
     const ACTIONS = {
         LOBBY: [["ダービー開始", "start"]],
@@ -30,8 +34,8 @@
         BETTING_CLOSING: [],
         BETTING_CLOSED: [],
         ANSWER_SET: [["結果確定", "finalize"]],
-        RESULT: [["次の問題", "next"], ["外部結果発表待ちへ（外部発表）", "finish"], ["アプリ内で結果発表を開始", "startAnnouncement"]],
-        FINAL_WAITING: [["最終結果を参加者に公開", "publishFinalResults"]],
+        RESULT: [["次の問題", "next"]],
+        FINAL_WAITING: [],
         ANNOUNCING: []
     };
 
@@ -46,22 +50,370 @@
 
     function bindControls() {
         $("createRoomBtn")?.addEventListener("click", createRoom);
+        $("createQuestionsJsonFile")?.addEventListener("change", () => {
+            const file = $("createQuestionsJsonFile").files?.[0];
+            if (file) $("createMessage").textContent = `ローカル問題ファイルを選択しました：${file.name}`;
+        });
+        // 管理ボタンはイベント委譲でも受け付け、DOM再描画や古いHTMLとの差異に強くする。
+        document.addEventListener("click", (event) => {
+            const loadButton = event.target.closest("#loadRoomsBtn");
+            if (loadButton) {
+                event.preventDefault();
+                loadAdminRooms();
+                return;
+            }
+            const resetButton = event.target.closest("#deleteAllRoomsBtn");
+            if (resetButton) {
+                event.preventDefault();
+                deleteAllAdminRooms();
+            }
+        });
+        $("downloadBackupBtn")?.addEventListener("click", downloadResumeBackup);
+        $("restoreBackupFile")?.addEventListener("change", restoreResumeBackup);
         $("announcementTopN")?.addEventListener("input", renderAnnouncementCommentPresets);
         $("saveAnnouncementSettingsBtn")?.addEventListener("click", () => hostAction("saveAnnouncementSettings", null));
-        $("revealNextBtn")?.addEventListener("click", () => hostAction("revealNext", null));
+        // 発表開始ボタンは画面再描画や古いHTMLとの差異に備えてイベント委譲で処理する。
+        document.addEventListener("click", (event) => {
+            const button = event.target.closest("#startAnnouncementBtn");
+            if (!button) return;
+            event.preventDefault();
+            event.stopPropagation();
+
+            const isFinalRound = Number(state?.round) >= Number(state?.config?.rounds);
+            if (!isFinalRound) {
+                $("hostMessage").textContent = "最終問題の結果確定後に操作してください。";
+                return;
+            }
+
+            if (state?.status === "RESULT") {
+                hostAction("prepareAnnouncement", null);
+            } else if (state?.status === "FINAL_WAITING") {
+                hostAction("startAnnouncement", null);
+            } else {
+                $("hostMessage").textContent = "現在の画面ではランキング発表を開始できません。画面を更新して状態を確認してください。";
+            }
+        });
+        $("externalAnnouncementBtn")?.addEventListener("click", () => hostAction("finish", null));
+        $("publishExternalResultsBtn")?.addEventListener("click", () => hostAction("publishFinalResults", null));
+        $("revealNextBtn")?.addEventListener("click", () => {
+            if (state?.announcement?.autoPaused) hostAction("continueAutoAnnouncement", null);
+            else hostAction("revealNext", null);
+        });
         $("publishAnnouncementBtn")?.addEventListener("click", () => hostAction("publishFinalResults", null));
         $("copyParticipantUrlBtn")?.addEventListener("click", copyParticipantUrl);
+        $("copyParticipantsPageUrlBtn")?.addEventListener("click", copyParticipantsPageUrl);
         $("returnToCreateBtn")?.addEventListener("click", returnToCreate);
         $("addNextQuestionBtn")?.addEventListener("click", addNextQuestion);
         $("addQuestionBtn")?.addEventListener("click", addQuestion);
         $("saveQuestionsBtn")?.addEventListener("click", saveQuestions);
-        $("downloadCsvBtn")?.addEventListener("click", downloadCurrentRoundCsv);
+        $("importQuestionsJsonBtn")?.addEventListener("click", importQuestionsJson);
         $("questionEditor")?.addEventListener("click", handleEditorClick);
         $("questionEditor")?.addEventListener("change", handleEditorChange);
+        $("roomAdminList")?.addEventListener("click", event => {
+            const resumeButton = event.target.closest("[data-resume-room]");
+            if (resumeButton) {
+                const code = resumeButton.dataset.resumeRoom;
+                const token = resumeButton.dataset.hostToken;
+                if (code && token) {
+                    localStorage.setItem(`host:${code}`, token);
+                    location.href = `/host.html?room=${encodeURIComponent(code)}`;
+                }
+                return;
+            }
+            const button = event.target.closest("[data-delete-room]");
+            if (button) deleteAdminRoom(button.dataset.deleteRoom);
+        });
+        $("progressBackupList")?.addEventListener("click", event => {
+            const restoreButton = event.target.closest("[data-restore-progress]");
+            if (restoreButton) {
+                restoreProgressBackup(restoreButton.dataset.restoreProgress);
+            }
+        });
 
         document.querySelectorAll(".tab-btn").forEach(button => {
             button.addEventListener("click", () => switchTab(button.dataset.tab));
         });
+    }
+
+    function roomAdminHeaders() {
+        return { "x-room-admin-password": "admin" };
+    }
+
+    function formatRoomCreatedAt(value) {
+        return value ? new Date(value).toLocaleString("ja-JP") : "作成日時不明";
+    }
+
+    async function loadAdminRooms() {
+        const button = $("loadRoomsBtn");
+        const message = $("roomAdminMessage");
+        const count = $("roomAdminCount");
+        const list = $("roomAdminList");
+        if (message) message.textContent = "ルーム一覧を取得しています...";
+        if (button) button.disabled = true;
+        try {
+            const [result, progressResult] = await Promise.all([
+                api("/api/admin/rooms", {
+                    cache: "no-store",
+                    headers: roomAdminHeaders()
+                }),
+                api("/api/admin/progress", {
+                    cache: "no-store",
+                    headers: roomAdminHeaders()
+                }).catch(() => ({ progressFiles: [] }))
+            ]);
+            renderAdminRooms(Array.isArray(result.rooms) ? result.rooms : []);
+            renderProgressBackups(Array.isArray(progressResult.progressFiles) ? progressResult.progressFiles : []);
+            if (message) message.textContent = `ルーム一覧を更新しました（${result.count ?? result.rooms?.length ?? 0}件）。`;
+        } catch (error) {
+            console.error("[ルーム管理] 一覧取得に失敗しました:", error);
+            if (message) message.textContent = `ルーム一覧を取得できませんでした：${error.message || "原因不明のエラー"}`;
+            if (count) count.textContent = "取得失敗";
+            if (list) list.replaceChildren();
+            const resetButton = $("deleteAllRoomsBtn");
+            if (resetButton) resetButton.disabled = false;
+        } finally {
+            if (button) button.disabled = false;
+        }
+    }
+
+    function renderAdminRooms(rooms) {
+        $("roomAdminCount").textContent = `${rooms.length}ルーム`;
+        // ルームが0件でも、残存する参加者データセット等を初期化できるよう有効にする。
+        $("deleteAllRoomsBtn").disabled = false;
+        const list = $("roomAdminList");
+        list.replaceChildren();
+        if (!rooms.length) {
+            const empty = document.createElement("p");
+            empty.className = "help";
+            empty.textContent = "現在、ルームはありません。";
+            list.append(empty);
+            return;
+        }
+        for (const room of rooms) {
+            const item = document.createElement("div");
+            item.className = "room-admin-item";
+            const main = document.createElement("div");
+            main.className = "room-admin-item-main";
+            const title = document.createElement("strong");
+            title.textContent = `ルームID：${room.code}`;
+            const detail = document.createElement("span");
+            detail.textContent = `${label(room.status)} / ${room.round}/${room.rounds}ラウンド / 参加者 ${room.participantCount}名 / ${formatRoomCreatedAt(room.createdAt)}`;
+            main.append(title, detail);
+            const actions = document.createElement("div");
+            actions.className = "room-admin-controls";
+            const resume = document.createElement("button");
+            resume.type = "button";
+            resume.className = "secondary compact";
+            resume.dataset.resumeRoom = room.code;
+            resume.dataset.hostToken = room.hostToken || "";
+            resume.textContent = "このルームを再開";
+            resume.disabled = !room.hostToken;
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "secondary compact room-admin-danger";
+            button.dataset.deleteRoom = room.code;
+            button.textContent = "削除";
+            actions.append(resume, button);
+            item.append(main, actions);
+            list.append(item);
+        }
+    }
+
+    async function deleteAdminRoom(code) {
+        if (!confirm(`ルーム「${code}」を削除しますか？\nこのルームと、このルームだけで使用されている参加者データセット・途中経過JSONを削除します。共有中のデータセットは保持します。`)) return;
+        try {
+            const result = await api(`/api/admin/rooms/${encodeURIComponent(code)}`, {
+                method: "DELETE",
+                headers: roomAdminHeaders()
+            });
+            $("roomAdminMessage").textContent = `ルーム ${result.roomCode} を削除しました。`;
+            if (roomCode === result.roomCode) {
+                localStorage.removeItem(`host:${roomCode}`);
+                state = null;
+                $("hostScreen").classList.add("hidden");
+                $("createScreen").classList.remove("hidden");
+                roomCode = "";
+                hostToken = "";
+                participantUrl = "";
+                participantsPageUrl = "";
+                history.replaceState(null, "", "/host.html");
+            }
+            await loadAdminRooms();
+            await loadParticipantDataSets();
+        } catch (error) {
+            $("roomAdminMessage").textContent = error.message || "ルームを削除できませんでした。";
+        }
+    }
+
+    async function deleteAllAdminRooms() {
+        const message = $("roomAdminMessage");
+        if (!confirm("本当に全データを初期化しますか？\\n全ルーム・全参加者データセット・全途中経過JSON・参加者番号カウンターを削除し、ツールの初回起動時と同じ状態に戻します。\\nこの操作は取り消せません。questions.json と announcement-settings.json は設定ファイルとして保持されます。")) return;
+        const button = $("deleteAllRoomsBtn");
+        if (button) button.disabled = true;
+        if (message) message.textContent = "全データを初期化しています...";
+        try {
+            const result = await api("/api/admin/rooms", {
+                method: "DELETE",
+                cache: "no-store",
+                headers: roomAdminHeaders()
+            });
+            if (message) message.textContent = `${result.deleted}ルーム、${result.deletedDataSets || 0}件の参加者データセットを削除し、初期状態に戻しました。`;
+            if (roomCode) {
+                localStorage.removeItem(`host:${roomCode}`);
+                state = null;
+                $("hostScreen")?.classList.add("hidden");
+                $("createScreen")?.classList.remove("hidden");
+                roomCode = "";
+                hostToken = "";
+                participantUrl = "";
+                participantsPageUrl = "";
+                history.replaceState(null, "", "/host.html");
+            }
+            await loadAdminRooms();
+            await loadParticipantDataSets();
+            if (message) message.textContent = "全データを初期化しました。ルーム・参加者データ・途中経過JSONは空の状態です。";
+        } catch (error) {
+            console.error("[ルーム管理] 全データ初期化に失敗しました:", error);
+            if (message) message.textContent = `全データ初期化に失敗しました：${error.message || "原因不明のエラー"}`;
+        } finally {
+            if (button) button.disabled = false;
+        }
+    }
+
+    async function downloadResumeBackup() {
+        const button = $("downloadBackupBtn");
+        const message = $("roomAdminMessage");
+        if (button) button.disabled = true;
+        if (message) message.textContent = "途中再開用データを作成しています...";
+        try {
+            const response = await fetch("/api/admin/backup", { cache: "no-store", headers: roomAdminHeaders() });
+            if (!response.ok) {
+                let detail = `HTTP ${response.status}`;
+                try { detail = (await response.json()).error || detail; } catch {}
+                throw new Error(detail);
+            }
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `bet-live-game-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
+            if (message) message.textContent = "途中再開用データを保存しました。ファイルを安全な場所に保管してください。";
+        } catch (error) {
+            console.error("[バックアップ保存]", error);
+            if (message) message.textContent = `バックアップ保存に失敗しました：${error.message}`;
+        } finally {
+            if (button) button.disabled = false;
+        }
+    }
+
+    function renderProgressBackups(files) {
+        const list = $("progressBackupList");
+        if (!list) return;
+        list.replaceChildren();
+        if (!files.length) return;
+
+        const heading = document.createElement("h3");
+        heading.textContent = "自動保存された途中経過バックアップ（各問確定時）";
+        heading.style.margin = "12px 0 6px";
+        list.append(heading);
+
+        for (const file of files) {
+            const item = document.createElement("div");
+            item.className = "room-admin-item";
+            const main = document.createElement("div");
+            main.className = "room-admin-item-main";
+            const title = document.createElement("strong");
+            title.textContent = `${file.roomCode} / 第${file.round}問終了時点（${file.fileName}）`;
+            const detail = document.createElement("span");
+            detail.textContent = `${file.question ? `${file.question} / ` : ""}参加者 ${file.participantCount}名 / ${formatRoomCreatedAt(file.savedAt)}`;
+            main.append(title, detail);
+            const actions = document.createElement("div");
+            actions.className = "room-admin-controls";
+            const restoreBtn = document.createElement("button");
+            restoreBtn.type = "button";
+            restoreBtn.className = "secondary compact";
+            restoreBtn.dataset.restoreProgress = file.fileName;
+            restoreBtn.textContent = "この時点から再開";
+            actions.append(restoreBtn);
+            item.append(main, actions);
+            list.append(item);
+        }
+    }
+
+    async function restoreProgressBackup(fileName) {
+        if (!fileName) return;
+        if (!confirm(`自動保存バックアップ「${fileName}」から再開しますか？`)) return;
+        const message = $("roomAdminMessage");
+        if (message) message.textContent = "途中経過バックアップを復元しています...";
+        try {
+            const result = await api("/api/admin/progress/restore", {
+                method: "POST",
+                headers: { ...roomAdminHeaders(), "Content-Type": "application/json" },
+                body: JSON.stringify({ fileName })
+            });
+            if (result.restoredRoomCode && result.hostToken) {
+                localStorage.setItem(`host:${result.restoredRoomCode}`, result.hostToken);
+                if (roomCode === result.restoredRoomCode) {
+                    hostToken = result.hostToken;
+                    subscribeRoom();
+                    loadQuestions();
+                }
+            }
+            if (message) {
+                message.textContent = `ルーム ${result.restoredRoomCode}（第${result.round}問終了時点）を復元しました。「このルームを再開」から操作を続けられます。`;
+            }
+            await loadAdminRooms();
+            await loadParticipantDataSets();
+        } catch (error) {
+            console.error("[途中経過復元]", error);
+            if (message) message.textContent = `途中経過の復元に失敗しました：${error.message}`;
+        }
+    }
+
+    async function restoreResumeBackup(event) {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        if (!file) return;
+        const message = $("roomAdminMessage");
+        try {
+            if (file.size > 45 * 1024 * 1024) throw new Error("バックアップファイルは45MB以下にしてください。");
+            const backup = JSON.parse(await file.text());
+            const isRoundProgress = backup?.format === "bet-live-game-round-progress";
+            const confirmMsg = isRoundProgress
+                ? `「${file.name}」（問題ごとの自動保存バックアップ）からルームを再開しますか？`
+                : `「${file.name}」のバックアップを読み込みますか？\n現在サーバーに保存されている全ルーム・参加者データ・途中経過JSONは、バックアップの内容に置き換わります。`;
+            if (!confirm(confirmMsg)) return;
+            if (message) message.textContent = "バックアップを確認・復元しています...";
+            const result = await api("/api/admin/backup/restore", {
+                method: "POST",
+                headers: { ...roomAdminHeaders(), "Content-Type": "application/json" },
+                body: JSON.stringify(backup)
+            });
+            if (result.restoredRoomCode && result.hostToken) {
+                localStorage.setItem(`host:${result.restoredRoomCode}`, result.hostToken);
+                if (roomCode === result.restoredRoomCode) {
+                    hostToken = result.hostToken;
+                    subscribeRoom();
+                    loadQuestions();
+                }
+            }
+            if (message) {
+                message.textContent = result.restoredRoomCode
+                    ? `ルーム ${result.restoredRoomCode}（第${result.round}問終了時点）を復元しました。「このルームを再開」から操作を続けられます。`
+                    : `復元しました：${result.restoredRooms}ルーム、参加者データセット${result.restoredDataSets}件。「このルームを再開」から操作を続けられます。`;
+            }
+            await loadAdminRooms();
+            await loadParticipantDataSets();
+        } catch (error) {
+            console.error("[バックアップ復元]", error);
+            if (message) message.textContent = `バックアップの読み込みに失敗しました：${error.message}`;
+        } finally {
+            input.value = "";
+        }
     }
 
     function switchTab(tabId) {
@@ -136,6 +488,7 @@
         if (!hostToken) return;
 
         participantUrl = `${location.origin}/?room=${encodeURIComponent(roomCode)}`;
+        participantsPageUrl = `${location.origin}/participants?room=${encodeURIComponent(roomCode)}`;
         showHostScreen();
         loadQuestions();
     }
@@ -163,19 +516,29 @@
                 }
             }
 
+            const localQuestionFile = $("createQuestionsJsonFile")?.files?.[0];
+            const localQuestions = localQuestionFile
+                ? await parseQuestionsJsonFile(localQuestionFile)
+                : null;
+
+            const createPayload = {
+                initialPoints,
+                maxBet,
+                roomCode: $("requestedRoomId")?.value.trim() || "",
+                participantDataId: $("participantDataId").value,
+                newParticipantDataName: $("newParticipantDataName").value.trim()
+            };
+            if (localQuestions) createPayload.questions = localQuestions;
+
             const result = await api("/api/rooms", {
                 method: "POST",
-                body: JSON.stringify({
-                    initialPoints,
-                    maxBet,
-                    participantDataId: $("participantDataId").value,
-                    newParticipantDataName: $("newParticipantDataName").value.trim()
-                })
+                body: JSON.stringify(createPayload)
             });
 
             roomCode = result.roomCode;
             hostToken = result.hostToken;
             participantUrl = result.url;
+            participantsPageUrl = result.participantsUrl || `${location.origin}/participants?room=${encodeURIComponent(roomCode)}`;
 
             localStorage.setItem(`host:${roomCode}`, hostToken);
 
@@ -200,6 +563,9 @@
         $("hostScreen").classList.remove("hidden");
         $("roomId").textContent = `ルームID: ${roomCode}`;
         $("participantUrl").textContent = participantUrl;
+        participantsPageUrl ||= `${location.origin}/participants?room=${encodeURIComponent(roomCode)}`;
+        if ($("participantsPageUrl")) $("participantsPageUrl").textContent = participantsPageUrl;
+        if ($("openParticipantsPageLink")) $("openParticipantsPageLink").href = participantsPageUrl;
 
         if (participantUrl && !$("qr").src) {
             $("qr").alt = "参加用QRコード（再読み込み後は再作成が必要な場合があります）";
@@ -215,6 +581,7 @@
         roomCode = "";
         hostToken = "";
         participantUrl = "";
+        participantsPageUrl = "";
 
         history.replaceState(null, "", "/host.html");
         $("hostScreen").classList.add("hidden");
@@ -580,53 +947,92 @@
     }
 
     function renderRanking() {
-        const participants = rankParticipants(state.participants);
-        $("ranking").innerHTML = participants.map((participant, index) => {
-            const rank = ordinalRank(participants, index);
-            return `
-            <li>
-                <span class="rank-number">${rank}位</span>
-                <span class="rank-name">No.${escapeHtml(participant.number)} ${escapeHtml(participant.name || "")}</span>
-                <span class="rank-points">${Number(participant.points || 0).toLocaleString()} pt</span>
-            </li>`;
-        }).join("");
-
-        const downloadBtn = $("downloadCsvBtn");
-        if (downloadBtn) {
-            const canDownload = ["RESULT", "FINAL_WAITING", "FINISHED"].includes(state.status);
-            downloadBtn.classList.toggle("hidden", !canDownload);
-            if (canDownload) {
-                downloadBtn.textContent = `📥 第${state.round}問終了時の順位CSV`;
+        const ranking = $("ranking");
+        if (state.status === "ANNOUNCING" && state.announcement) {
+            const revealed = Array.isArray(state.announcement.revealed) ? state.announcement.revealed : [];
+            if (revealed.length < lastAnnouncementRevealCount) {
+                lastAnnouncementRevealCount = 0;
+                announcementSpotlight = null;
+                clearTimeout(announcementSpotlightTimer);
             }
+            if (revealed.length > lastAnnouncementRevealCount) {
+                const newest = revealed[revealed.length - 1];
+                announcementSpotlight = Number(newest.rank) <= Number(state.announcement.topN || 0) ? newest : null;
+                lastAnnouncementRevealCount = revealed.length;
+                clearTimeout(announcementSpotlightTimer);
+                // 上位者の個別発表中は、次の発表操作まで対象者だけを表示し続ける。
+            }
+            // 個別紹介中は紹介対象者だけを表示し、他の順位は一時的に隠す。
+            if (announcementSpotlight) {
+                const person = announcementSpotlight;
+                ranking.classList.add("announcement-spotlight-mode");
+                // 豪華な個別発表演出は参加者画面に限定。主催者画面は進行確認用の簡潔な表示にする。
+                ranking.innerHTML = `
+                    <li class="announcement-spotlight-card ${Number(person.rank) <= Number(state.announcement.topN || 0) ? "announcement-top-rank" : ""}">
+                        <span class="announcement-rank">${Number(person.rank)}位</span>
+                        <strong>No.${escapeHtml(person.participantNumber)} ${escapeHtml(person.name || "")}</strong>
+                        <span>${Number(person.points || 0).toLocaleString()} pt</span>
+                        ${person.comment ? `<p>${escapeHtml(person.comment)}</p>` : ""}
+                    </li>`;
+            } else {
+                ranking.classList.remove("announcement-spotlight-mode");
+                // 新しく発表された順位を上側へ追加。常に上位順位が上に並ぶ。
+                ranking.innerHTML = revealed.slice().sort((a, b) => Number(a.rank) - Number(b.rank)).map(person => `
+                    <li class="announcement-ranking-entry ${Number(person.rank) <= Number(state.announcement.topN || 0) ? "announcement-top-rank" : ""}">
+                        <span class="announcement-rank">${Number(person.rank)}位</span>
+                        <span class="rank-name">No.${escapeHtml(person.participantNumber)} ${escapeHtml(person.name || "")}</span>
+                        <span class="rank-points">${Number(person.points || 0).toLocaleString()} pt</span>
+                        ${person.comment ? `<p>${escapeHtml(person.comment)}</p>` : ""}
+                    </li>`).join("");
+            }
+        } else {
+            clearTimeout(announcementSpotlightTimer);
+            announcementSpotlight = null;
+            lastAnnouncementRevealCount = 0;
+            ranking.classList.remove("announcement-spotlight-mode");
+            const participants = rankParticipants(state.participants);
+            ranking.innerHTML = participants.map((participant, index) => {
+                const rank = ordinalRank(participants, index);
+                return `
+                <li>
+                    <span class="rank-number">${rank}位</span>
+                    <span class="rank-name">No.${escapeHtml(participant.number)} ${escapeHtml(participant.name || "")}</span>
+                    <span class="rank-points">${Number(participant.points || 0).toLocaleString()} pt</span>
+                </li>`;
+            }).join("");
         }
-    }
 
-    function downloadCurrentRoundCsv(customRound) {
-        if (!hostToken || !state) return;
-        const round = customRound || state.round;
-        const url = `/api/host/${encodeURIComponent(hostToken)}/csv/round/${round}`;
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `room_${state.code}_round_${round}_ranking.csv`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
     }
 
     function renderResult() {
-        $("result").textContent = state.lastResult
-            ? JSON.stringify(state.lastResult, null, 2)
-            : "";
+        // 内部処理用の結果オブジェクトを主催者画面にJSON形式で露出させない。
+        const result = $("result");
+        if (result) result.textContent = "";
     }
 
     function renderControls() {
+        const isFinalWaiting = state.status === "FINAL_WAITING" && state.round >= state.config.rounds;
+        const isFinalResult = state.status === "RESULT" && state.round >= state.config.rounds;
+        const externalSelected = isFinalWaiting && state.announcementMode === "external";
+        const inAppPrepared = isFinalWaiting && state.announcementMode === "in_app";
+        const announcementDone = state.status === "ANNOUNCING" && state.announcement &&
+            !state.announcement.autoPaused &&
+            Number(state.announcement.autoBatchesRemaining || 0) === 0 &&
+            Number(state.announcement.pendingCount || 0) === 0;
+
         const controls = (ACTIONS[state.status] || [])
             .filter(([, action]) => {
                 const isFinalRound = state.round >= state.config.rounds;
                 if (action === "next") return !isFinalRound;
-                if (action === "finish" || action === "startAnnouncement") return isFinalRound;
+                if (action === "finish" || action === "prepareAnnouncement" || action === "startAnnouncement") return isFinalRound;
                 return true;
             });
+
+        if (announcementDone) {
+            controls.push(["全体ランキングを表示", "publishFinalResults"]);
+        } else if (externalSelected) {
+            controls.push(["最終結果を参加者に公開", "publishFinalResults"]);
+        }
 
         $("hostButtons").innerHTML = controls.map(([text, action]) => `
             <button type="button" data-host-action="${escapeHtml(action)}">${escapeHtml(text)}</button>
@@ -636,8 +1042,22 @@
             button.addEventListener("click", () => hostAction(button.dataset.hostAction));
         });
         const announcementPanel = $("announcementControls");
-        // 個別発表設定はゲーム進行中いつでも編集できるよう、主催者の順位タブに常時表示する。
+        // 最終問題の結果確定後は、主催者が明示的に開始するまでランキング発表を待機する。
         announcementPanel?.classList.toggle("hidden", !state);
+        const showModeChoice = isFinalResult || (isFinalWaiting && !state.announcementMode);
+        $("announcementStartControls")?.classList.toggle("hidden", !(showModeChoice || inAppPrepared));
+        $("startAnnouncementBtn")?.classList.toggle("hidden", !(showModeChoice || inAppPrepared));
+        if ($("startAnnouncementBtn")) {
+            $("startAnnouncementBtn").disabled = !(inAppPrepared || showModeChoice);
+            $("startAnnouncementBtn").style.pointerEvents = (inAppPrepared || showModeChoice) ? "auto" : "none";
+        }
+        $("externalAnnouncementBtn")?.classList.toggle("hidden", !isFinalResult);
+        $("externalAnnouncementControls")?.classList.toggle("hidden", !externalSelected);
+        $("announcementModeStatus").textContent = inAppPrepared
+            ? "最終結果発表画面です。ランキングはまだ表示されていません。準備ができたら「ランキング発表開始」を押してください。"
+            : "発表方式を選択してください。";
+        if (inAppPrepared) $("startAnnouncementBtn").textContent = "ランキング発表開始";
+        else $("startAnnouncementBtn").textContent = "最終結果発表画面へ";
         $("announcementLiveControls")?.classList.toggle("hidden", state.status !== "ANNOUNCING");
         $("announcementSetup")?.classList.toggle("hidden", false);
         renderAnnouncementCommentPresets();
@@ -645,17 +1065,34 @@
             const done = state.announcement.revealed?.length || 0;
             const remaining = Number(state.announcement.pendingCount || 0);
             const total = done + remaining;
-            const batches = Number(state.announcement.autoBatchesRemaining || 0);
-            $("announcementProgress").textContent = `発表済み ${done} / ${total} 人（自動発表の残り ${batches} グループ・個別発表 ${state.announcement.pending?.length ?? Math.max(0, remaining)} 人）`;
-            $("revealNextBtn").disabled = remaining === 0 || batches > 0;
-            if (batches === 0 && !autoAnnouncementTimer) $("revealNextBtn").disabled = remaining === 0;
+            const automaticRemaining = Number(state.announcement.autoBatchesRemaining || 0);
+            const paused = Boolean(state.announcement.autoPaused);
+            const allIndividualDone = !paused && automaticRemaining === 0 && remaining === 0;
+            $("announcementProgress").textContent = paused
+                ? `10人の発表が完了しました（残り ${remaining} 人）。次のグループへ進めます。`
+                : (allIndividualDone
+                    ? "個別発表がすべて終了しました。全体ランキングを表示できます。"
+                    : `発表済み ${done} / ${total} 人（残り ${remaining} 人）`);
+            $("revealNextBtn").textContent = paused ? "次の10人を発表" : "次の上位者を発表";
+            $("revealNextBtn").classList.toggle("hidden", allIndividualDone);
+            // 自動発表グループが残っている間だけ手動ボタンを無効化する。
+            // 最終グループ終了後は個別発表（pending）が残っていれば操作可能にする。
+            $("revealNextBtn").disabled = paused
+                ? false
+                : (automaticRemaining > 0 || remaining === 0);
+            $("publishAnnouncementBtn")?.classList.toggle("hidden", !allIndividualDone);
+            if ($("publishAnnouncementBtn")) {
+                $("publishAnnouncementBtn").disabled = !allIndividualDone;
+            }
+        } else {
+            $("publishAnnouncementBtn")?.classList.add("hidden");
         }
     }
 
     function hostAction(action, selectedAnswer) {
         let answer;
         let durationSeconds;
-        const topN = Number($("announcementTopN")?.value || 3);
+        const topN = Number($("announcementTopN")?.value || 10);
         const autoUntilRank = Number($("announcementAutoUntilRank")?.value || 10);
         const comments = {};
         document.querySelectorAll("[data-announcement-comment-rank]").forEach(input => {
@@ -710,7 +1147,7 @@
                 clearTimeout(autoAnnouncementTimer);
                 scheduleAutoAnnouncementBatch();
             }
-            if (action === "revealAutoBatch" && response?.ok) {
+            if ((action === "revealAutoBatch" || action === "continueAutoAnnouncement") && response?.ok) {
                 scheduleAutoAnnouncementBatch();
             }
             if (action === "finalize" && response?.ok) {
@@ -727,10 +1164,10 @@
         if (key === lastAnnouncementSettingsKey) return;
         lastAnnouncementSettingsKey = key;
         const topNInput = $("announcementTopN");
-        if (topNInput) topNInput.value = String(settings.topN || 3);
+        if (topNInput) topNInput.value = String(settings.topN || 10);
         const container = $("announcementCommentPresets");
         if (container) {
-            const count = Math.max(1, Math.min(100, Number(settings.topN) || 3));
+            const count = Math.max(1, Math.min(100, Number(settings.topN) || 10));
             container.innerHTML = Array.from({ length: count }, (_, index) => {
                 const rank = index + 1;
                 return `<label>${rank}位発表時のコメント（任意）
@@ -743,7 +1180,7 @@
     function renderAnnouncementCommentPresets() {
         const container = $("announcementCommentPresets");
         if (!container) return;
-        const count = Math.max(1, Math.min(100, Number($("announcementTopN")?.value || 3)));
+        const count = Math.max(1, Math.min(100, Number($("announcementTopN")?.value || 10)));
         const existing = new Map();
         container.querySelectorAll("[data-announcement-comment-rank]").forEach(input => {
             existing.set(Number(input.dataset.announcementCommentRank), input.value);
@@ -758,17 +1195,23 @@
     }
 
     function scheduleAutoAnnouncementBatch() {
-        clearTimeout(autoAnnouncementTimer);
-        if (state?.status !== "ANNOUNCING" || !state?.announcement?.autoBatchesRemaining) return;
+        if (autoAnnouncementTimer) {
+            clearTimeout(autoAnnouncementTimer);
+            autoAnnouncementTimer = null;
+        }
+        if (state?.status !== "ANNOUNCING" || !state?.announcement?.autoBatchesRemaining || state?.announcement?.autoPaused) return;
         autoAnnouncementTimer = setTimeout(() => {
+            // 発火済みタイマーを必ず解除し、最終グループ後のボタン無効化を防ぐ。
+            autoAnnouncementTimer = null;
             socket.emit("host", { hostToken, action: "revealAutoBatch" }, response => {
                 if (!response?.ok) {
                     $("hostMessage").textContent = response?.error || "自動発表に失敗しました。";
+                    renderControls();
                     return;
                 }
                 scheduleAutoAnnouncementBatch();
             });
-        }, 3000);
+        }, 500);
     }
 
     function playStateTransition(previous, current) {
@@ -777,7 +1220,7 @@
             (previous.status === "LOBBY" || current.round !== previous.round)) {
             showFinalQuestionSpectacle(current);
         } else if (previous.status === "LOBBY" && current.status === "QUESTION_READY") {
-            showSpectacle("DERBY START!", "忘年会ダービー、開幕！", "GAME ON");
+            showSpectacle("DERBY START!", "年末抜き打ちテスト開幕！", "GAME ON");
         } else if (current.status === "QUESTION_READY" && current.round !== previous.round) {
             showSpectacle(`第${current.round}問！`, "次の問題を確認してください", "NEXT QUESTION");
         } else if (current.status === "BETTING" && previous.status === "QUESTION_READY") {
@@ -790,7 +1233,9 @@
         } else if (current.status === "RESULT") {
             showResultSpectacle(current, true);
         } else if (current.status === "FINAL_WAITING") {
-            showSpectacle("FINAL RESULT", "外部での結果発表が終わるまで、この画面でお待ちください。", "PLEASE WAIT");
+            showSpectacle("FINAL RESULT", current.announcementMode === "in_app"
+                ? "最終結果発表画面です。ランキング発表開始までお待ちください。"
+                : "外部での結果発表が終わるまで、この画面でお待ちください。", "PLEASE WAIT");
         } else if (current.status === "ANNOUNCING") {
             showSpectacle("FINAL RANKING", "ここから最終結果を発表します！", "THE GRAND FINALE");
         } else if (current.status === "FINISHED") {
@@ -822,7 +1267,7 @@
     function showFinalQuestionSpectacle(current) {
         const carryover = Math.max(0, Number(current?.carryover || 0));
         const details = $("showOverlayDetails");
-        showSpectacle("FINAL QUESTION", "いよいよ最終問題！最後の大勝負が始まる！", "THE GRAND FINALE");
+        showSpectacle("FINAL QUESTION", "ついに最終テストケース！真のバグファインダーまであと少し！！", "THE GRAND FINALE");
         const overlay = $("showOverlay");
         if (!overlay) return;
         overlay.classList.add("show-overlay-final-question");
@@ -1257,6 +1702,60 @@ function showSpectacle(title, subtitle, kicker) {
         renderQuestionEditor();
     }
 
+    async function parseQuestionsJsonFile(file) {
+        if (file.size > 2 * 1024 * 1024) {
+            throw new Error("JSONファイルは2MB以下にしてください。");
+        }
+        const fileText = (await file.text()).replace(/^\uFEFF/, "");
+        let parsed;
+        try {
+            parsed = JSON.parse(fileText);
+        } catch {
+            throw new Error("JSONの構文が正しくありません。ファイルの内容を確認してください。");
+        }
+        if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length < 1 || parsed.questions.length > 100) {
+            throw new Error("JSONの形式が正しくありません。questions 配列に1～100問を設定してください。");
+        }
+        return parsed.questions.map((item, index) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) {
+                throw new Error(`問題${index + 1}の形式が正しくありません。`);
+            }
+            return {
+                question: String(item.question || ""),
+                choices: Array.isArray(item.choices) ? item.choices.map(value => String(value ?? "")) : [],
+                choiceSource: item.choiceSource === "participants" ? "participants" : "custom",
+                participantNumbers: Array.isArray(item.participantNumbers) ? item.participantNumbers.map(Number) : [],
+                participantBetBonus: Math.max(0, Math.floor(Number(item.participantBetBonus) || 0)),
+                rankCount: Math.max(1, Number(item.rankCount) || 1),
+                betDurationSeconds: Number(item.betDurationSeconds || 10),
+                oddsVisible: item.oddsVisible !== false
+            };
+        });
+    }
+
+    async function importQuestionsJson() {
+        const input = $("questionsJsonFile");
+        const file = input?.files?.[0];
+        if (!file) {
+            $("questionMessage").textContent = "読み込むJSONファイルを選択してください。";
+            return;
+        }
+        if (file.size > 2 * 1024 * 1024) {
+            $("questionMessage").textContent = "JSONファイルは2MB以下にしてください。";
+            return;
+        }
+        try {
+            const imported = await parseQuestionsJsonFile(file);
+            editableQuestions = imported;
+            renderQuestionEditor();
+            $("questionMessage").textContent = `${file.name} から${imported.length}問を読み込みました。内容を確認して「問題を保存」を押してください。`;
+        } catch (error) {
+            $("questionMessage").textContent = error instanceof SyntaxError
+                ? "JSONの構文が正しくありません。ファイルの内容を確認してください。"
+                : (error.message || "JSONファイルを読み込めませんでした。");
+        }
+    }
+
     function saveQuestions() {
         syncEditorValues();
         $("saveQuestionsBtn").disabled = true;
@@ -1280,6 +1779,19 @@ function showSpectacle(title, subtitle, kicker) {
             $("hostMessage").textContent = "参加URLをコピーしました。";
         } catch {
             $("hostMessage").textContent = "URLを選択してコピーしてください。";
+        }
+    }
+
+    async function copyParticipantsPageUrl() {
+        if (!participantsPageUrl) {
+            $("hostMessage").textContent = "参加者一覧URLがありません。";
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(participantsPageUrl);
+            $("hostMessage").textContent = "参加者一覧URLをコピーしました。";
+        } catch {
+            $("hostMessage").textContent = "参加者一覧URLを選択してコピーしてください。";
         }
     }
 })();

@@ -19,6 +19,8 @@
     let overlayTimer = null;
     let countdownTimer = null;
     let countdownAnimationEndsAt = 0;
+    let lastLiveAnnouncementRevealCount = 0;
+    let liveAnnouncementSpotlight = null;
 
     initialize();
 
@@ -139,7 +141,10 @@
         $("balance").textContent = participant
             ? `${Number(participant.points || 0).toLocaleString()} pt`
             : "";
-        $("assignedNumber").textContent = `あなたの参加者番号: ${participantNumber}`;
+        // 参加者情報は「名前 → 参加者番号 → ルームID」の順で表示する。
+        $("assignedName").textContent = `名前: ${participantName}`;
+        $("assignedNumber").textContent = `参加者番号: ${participantNumber}`;
+        $("assignedRoomCode").textContent = `ルームID: ${roomCode}`;
         $("meta").textContent = `${state.round}/${state.config?.rounds ?? "-"} ラウンド`;
 
         const waitingFinal = state.status === "FINAL_WAITING";
@@ -445,7 +450,7 @@
 
         // 最終問題かつキャリーオーバーが0点より多い場合のみユーザー通知
         if (isFinal && carryover > 0 && state.status !== "LOBBY") {
-            banner.textContent = `🎁 キャリーオーバー放出！ 過去ラウンドでプールされた ${carryover.toLocaleString()} pt が最終問題の配当に上乗せされます！`;
+            banner.textContent = `🎁 キャリーオーバー放出！ 過去ラウンドでプールされた ${carryover.toLocaleString()} pt が配当に上乗せされます！`;
             banner.classList.remove("hidden");
         } else {
             banner.textContent = "";
@@ -520,9 +525,9 @@
             (previous.status === "LOBBY" || current.round !== previous.round)) {
             showFinalQuestionSpectacle(current);
         } else if (previous.status === "LOBBY" && current.status === "QUESTION_READY") {
-            showSpectacle("DERBY START!", "忘年会ダービー、開幕！", "GAME ON");
+            showSpectacle("DERBY START!", "年末抜き打ちテスト開幕！", "GAME ON");
         } else if (current.status === "QUESTION_READY" && current.round !== previous.round) {
-            showSpectacle(`第${current.round}問！`, "次の問題です", "NEXT QUESTION");
+            showSpectacle(`第${current.round}ケース！`, "次のテスト観点です", "NEXT QUESTION");
         } else if (current.status === "BETTING" && previous.status === "QUESTION_READY") {
             showSpectacle("BET START!", "ベット受付スタート！", "PLACE YOUR BETS");
         } else if (current.status === "BETTING_CLOSING") {
@@ -571,13 +576,13 @@
     function showFinalQuestionSpectacle(current) {
         const carryover = Math.max(0, Number(current?.carryover || 0));
         const details = $("showOverlayDetails");
-        showSpectacle("FINAL QUESTION", "いよいよ最終問題！最後の大勝負が始まる！", "THE GRAND FINALE");
+        showSpectacle("FINAL QUESTION", "ついに最終テストケース！真のバグファインダーまであと少し！！", "THE GRAND FINALE");
         const overlay = $("showOverlay");
         if (!overlay) return;
         overlay.classList.add("show-overlay-final-question");
         if (details) {
             details.innerHTML = carryover > 0
-                ? `<div class="final-question-carryover"><span>キャリーオーバー</span><strong>${carryover.toLocaleString()} pt</strong><b>この大金が最終問題の配当に上乗せ！</b></div>`
+                ? `<div class="final-question-carryover"><span>キャリーオーバー</span><strong>${carryover.toLocaleString()} pt</strong><b>この大量ポイントが最終テストケースの配当に上乗せ！</b></div>`
                 : `<div class="final-question-no-carryover">ここまでの全ポイントを懸けた最終決戦！</div>`;
             details.classList.add("visible");
         }
@@ -612,19 +617,48 @@ function showSpectacle(title, subtitle, kicker) {
     }
 
     function renderLiveAnnouncement() {
-        const announcement = state.announcement || { revealed: [], topN: 3 };
-        const revealed = announcement.revealed || [];
-        $("announcementRanking").innerHTML = revealed.map((person, index) => {
-            const isTop = Number(person.rank) <= Number(announcement.topN || 3);
-            return `<li class="${isTop ? "announcement-top-rank" : ""}">
+        const announcement = state.announcement || { revealed: [], topN: 10 };
+        const allRevealed = Array.isArray(announcement.revealed) ? announcement.revealed : [];
+        if (allRevealed.length < lastLiveAnnouncementRevealCount) {
+            lastLiveAnnouncementRevealCount = 0;
+            liveAnnouncementSpotlight = null;
+        }
+        if (allRevealed.length > lastLiveAnnouncementRevealCount) {
+            const newest = allRevealed[allRevealed.length - 1];
+            liveAnnouncementSpotlight = Number(newest.rank) <= Number(announcement.topN || 10) ? newest : null;
+            lastLiveAnnouncementRevealCount = allRevealed.length;
+        }
+        const list = $("announcementRanking");
+        if (!list) return;
+        if (liveAnnouncementSpotlight) {
+            const person = liveAnnouncementSpotlight;
+            list.classList.add("announcement-spotlight-mode");
+            list.innerHTML = `<li class="announcement-spotlight-card announcement-top-rank">
+                <span class="spotlight-aura" aria-hidden="true"></span>
+                <span class="spotlight-eyebrow">THE FINAL MOMENT</span>
+                <span class="spotlight-crown" aria-hidden="true">👑</span>
                 <span class="announcement-rank">${Number(person.rank)}位</span>
-                <strong>${escapeHtml(person.name || `No.${person.participantNumber}`)}</strong>
-                <span>${Number(person.points || 0).toLocaleString()} pt</span>
+                <strong class="announcement-spotlight-name">${escapeHtml(person.name || `No.${person.participantNumber}`)}</strong>
+                <span class="spotlight-title">${Number(person.rank) === 1 ? "CHAMPION" : "TOP WINNER"}</span>
+                <span class="announcement-spotlight-points">${Number(person.points || 0).toLocaleString()} <small>pt</small></span>
                 ${person.comment ? `<p>${escapeHtml(person.comment)}</p>` : ""}
+                <span class="announcement-spotlight-caption">CONGRATULATIONS</span>
+                <span class="spotlight-stars" aria-hidden="true">✦　✧　✦　✧　✦</span>
             </li>`;
-        }).join("");
-        const latest = $("announcementRanking")?.lastElementChild;
-        latest?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        } else {
+            list.classList.remove("announcement-spotlight-mode");
+            const revealed = allRevealed.slice().sort((a, b) => Number(a.rank) - Number(b.rank));
+            list.innerHTML = revealed.map(person => {
+                const isTop = Number(person.rank) <= Number(announcement.topN || 10);
+                return `<li class="${isTop ? "announcement-top-rank" : ""}">
+                    <span class="announcement-rank">${Number(person.rank)}位</span>
+                    <strong>${escapeHtml(person.name || `No.${person.participantNumber}`)}</strong>
+                    <span>${Number(person.points || 0).toLocaleString()} pt</span>
+                    ${person.comment ? `<p>${escapeHtml(person.comment)}</p>` : ""}
+                </li>`;
+            }).join("");
+        }
+        list.scrollTop = 0;
     }
 
     function renderFinalResults() {

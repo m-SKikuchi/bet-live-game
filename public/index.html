@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>忘年会ダービー - 参加者</title>
+  <title>年末抜き打ちテスト - 参加者</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <b>忘年会ダービー</b>
+  <b>年末抜き打ちテスト</b>
   <span id="connection">接続中...</span>
 </header>
 
@@ -35,14 +35,14 @@
       再ログイン時は発行済み番号と登録時の名前を入力します。
     </p>
 
-    <label for="participantNumber">参加者番号</label>
-    <input id="participantNumber" inputmode="numeric" autocomplete="off" placeholder="初回参加時は空欄">
-
     <label for="name">名前</label>
     <input id="name" maxlength="24" autocomplete="name" placeholder="名前">
 
+    <label for="participantNumber">参加者番号</label>
+    <input id="participantNumber" inputmode="numeric" autocomplete="off" placeholder="初回参加時は空欄">
+
     <label for="roomCode">ルームID</label>
-    <input id="roomCode" maxlength="6" autocomplete="off" placeholder="6文字のルームID">
+    <input id="roomCode" maxlength="12" autocomplete="off" placeholder="ルームID（4～12文字）">
 
     <button id="joinBtn" type="button">参加する</button>
     <p id="loginMessage" class="message" aria-live="polite"></p>
@@ -55,7 +55,9 @@
         <b id="balance"></b>
       </div>
 
-      <strong id="assignedNumber"></strong>
+      <strong id="assignedName"></strong>
+      <p id="assignedNumber"></p>
+      <p id="assignedRoomCode"></p>
       <p id="meta"></p>
 
       <div id="carryoverBanner" class="carryover-banner hidden"></div>
@@ -89,12 +91,12 @@
       <h1>🏆 最終結果発表まで</h1>
       <p class="final-waiting-message">もうしばらくお待ちください！</p>
       <div class="final-waiting-pulse"><span></span><span></span><span></span></div>
-      <p>主催者による結果発表をお待ちください。</p>
+      <p>主催者がランキング発表を開始するまでお待ちください。</p>
     </section>
     <section id="liveAnnouncement" class="card final-stage hidden" aria-live="polite">
       <div class="final-stage-kicker">BET LIVE / FINAL RANKING</div>
       <h1>🏆 最終結果発表</h1>
-      <p>最下位から順に発表します！</p>
+      <p>皆さんはどれだけバグを見つけることができましたか？</p>
       <ol id="announcementRanking" class="announcement-ranking"></ol>
     </section>
     <section id="finalResults" class="card final-results hidden">

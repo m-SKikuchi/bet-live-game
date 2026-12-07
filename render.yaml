@@ -7,11 +7,5 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22
-      - key: DATA_DIR
-        value: /var/data
       - key: PUBLIC_BASE_URL
         sync: false
-    disk:
-      name: game-data
-      mountPath: /var/data
-      sizeGB: 1

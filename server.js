@@ -17,10 +17,10 @@ const QUESTIONS_FILE = path.join(__dirname, "questions.json");
 const ROOMS_FILE = path.join(DATA_DIR, "rooms.json");
 const PARTICIPANTS_FILE = path.join(DATA_DIR, "participant-data.json");
 const ANNOUNCEMENT_SETTINGS_FILE = path.join(__dirname, "announcement-settings.json");
-const CSV_DIR = path.join(DATA_DIR, "csv");
+const PROGRESS_DIR = path.join(DATA_DIR, "progress");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
-fs.mkdirSync(CSV_DIR, { recursive: true });
+fs.mkdirSync(PROGRESS_DIR, { recursive: true });
 
 function loadQuestions() {
     let data;
@@ -144,7 +144,7 @@ function writeJson(file, value) {
 }
 
 function normalizeAnnouncementSettings(value = {}) {
-    const topN = Math.max(1, Math.min(100, Math.floor(Number(value.topN) || 3)));
+    const topN = Math.max(1, Math.min(100, Math.floor(Number(value.topN) || 10)));
     const comments = {};
     if (value.comments && typeof value.comments === "object" && !Array.isArray(value.comments)) {
         for (const [key, comment] of Object.entries(value.comments)) {
@@ -234,6 +234,77 @@ migrateData();
 
 function roomByHost(hostToken) {
     return Object.values(rooms).find(room => room.hostToken === hostToken);
+}
+
+const ROOM_ADMIN_PASSWORD = "admin";
+
+function isValidRoomAdminPassword(candidate) {
+    const suppliedBuffer = Buffer.from(String(candidate || ""));
+    const expectedBuffer = Buffer.from(ROOM_ADMIN_PASSWORD);
+    return suppliedBuffer.length === expectedBuffer.length &&
+        crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
+
+function requireRoomAdmin(request, response, next) {
+    if (!isValidRoomAdminPassword(request.get("x-room-admin-password"))) {
+        return response.status(401).json({ error: "管理パスワードが正しくありません。" });
+    }
+    next();
+}
+
+function removeRoom(roomCode) {
+    const room = rooms[roomCode];
+    if (!room) return false;
+    const timer = bettingCloseTimers.get(roomCode);
+    if (timer) clearTimeout(timer);
+    bettingCloseTimers.delete(roomCode);
+    io.to(roomCode).emit("roomDeleted", { error: "このルームは主催者によって削除されました。" });
+    io.in(roomCode).disconnectSockets(true);
+    io.in(`${roomCode}:host`).disconnectSockets(true);
+    delete rooms[roomCode];
+    return true;
+}
+
+function removeRoomRuntimeFiles(roomCode) {
+    if (!fs.existsSync(PROGRESS_DIR)) return;
+    const prefix = `room_${roomCode}_`;
+    for (const fileName of fs.readdirSync(PROGRESS_DIR)) {
+        if (fileName.startsWith(prefix) && fileName.endsWith(".json")) {
+            fs.rmSync(path.join(PROGRESS_DIR, fileName), { force: true });
+        }
+    }
+}
+
+function removeRoomAndUnusedDataSet(roomCode) {
+    const room = rooms[roomCode];
+    if (!room) return false;
+    removeRoom(roomCode);
+    removeRoomRuntimeFiles(roomCode);
+
+    // 他のルームで使用されていない参加者データセットは、ルーム削除と同時に削除する。
+    for (const [id] of Object.entries(participantStore.dataSets || {})) {
+        if (!Object.values(rooms).some(item => item.participantDataId === id)) {
+            delete participantStore.dataSets[id];
+        }
+    }
+    if (Object.keys(rooms).length === 0 && Object.keys(participantStore.dataSets).length === 0) {
+        participantStore.nextNumber = 1;
+    }
+    return true;
+}
+
+function resetAllRuntimeData() {
+    if (DATA_DIR === __dirname || DATA_DIR === path.parse(DATA_DIR).root) {
+        throw new Error("DATA_DIR の指定が安全ではないため、データ初期化を中止しました。");
+    }
+    for (const roomCode of Object.keys(rooms)) removeRoom(roomCode);
+    rooms = {};
+    participantStore = { nextNumber: 1, dataSets: {} };
+
+    // 初回起動時と同じ空のランタイムデータ領域に戻す。questions.json等の設定ファイルは保持する。
+    fs.rmSync(DATA_DIR, { recursive: true, force: true });
+    fs.mkdirSync(PROGRESS_DIR, { recursive: true });
+    saveAll();
 }
 
 function participantByNumber(room, number) {
@@ -466,12 +537,27 @@ function calculateCombinationOdds(room) {
         .sort((a, b) => b.totalAmount - a.totalAmount || b.betCount - a.betCount);
 }
 
+// オッズはルーム単位で最大1秒に1回だけ再計算する。
+// state生成時に参加者・主催者向けで重複計算されることも防ぐ。
+function getCachedOdds(room) {
+    const now = Date.now();
+    if (!room.oddsCache || now - room.oddsCache.calculatedAt >= 1000) {
+        room.oddsCache = {
+            calculatedAt: now,
+            odds: calculateOdds(room),
+            combinationOdds: calculateCombinationOdds(room)
+        };
+    }
+    return room.oddsCache;
+}
+
 function createPublicRoomState(room) {
     const question = getCurrentQuestion(room);
     const rankCount = getRankCount(question);
     const choices = getCurrentChoices(room);
-    const odds = calculateOdds(room);
-    const combinationOdds = calculateCombinationOdds(room);
+    const oddsSnapshot = getCachedOdds(room);
+    const odds = oddsSnapshot.odds;
+    const combinationOdds = oddsSnapshot.combinationOdds;
     const oddsVisible = question.oddsVisible !== false;
     return {
         code: room.code,
@@ -515,7 +601,11 @@ function createPublicRoomState(room) {
             autoUntilRank: room.announcement.autoUntilRank,
             revealed: room.announcement.revealed || [],
             pendingCount: (room.announcement.pending || []).length + (room.announcement.autoBatches || []).reduce((sum, batch) => sum + batch.length, 0),
-            autoBatchesRemaining: (room.announcement.autoBatches || []).length
+            autoBatchesRemaining: (room.announcement.autoBatches || []).length,
+            autoPaused: Boolean(room.announcement.autoPaused),
+            currentBatchRemaining: room.announcement.autoBatches?.[0]?.length || 0,
+            currentRevealedRange: formatAnnouncementRankRange(room.announcement.revealed),
+            nextBatchRange: formatAnnouncementRankRange(room.announcement.autoBatches?.[0])
         } : null
     };
 }
@@ -531,15 +621,19 @@ function createHostRoomState(room) {
             points: participant.points,
             joinedAt: participant.joinedAt
         })),
-        odds: calculateOdds(room),
-        combinationOdds: calculateCombinationOdds(room),
+        odds: getCachedOdds(room).odds,
+        combinationOdds: getCachedOdds(room).combinationOdds,
         // 主催者向けには個別発表待ちの配列も含め、進捗表示・自動発表用の件数を付与する
         announcementSettings: structuredClone(announcementSettings),
         announcement: room.announcement ? {
             ...room.announcement,
             pendingCount: (room.announcement.pending || []).length +
                 (room.announcement.autoBatches || []).reduce((sum, batch) => sum + batch.length, 0),
-            autoBatchesRemaining: (room.announcement.autoBatches || []).length
+            autoBatchesRemaining: (room.announcement.autoBatches || []).length,
+            autoPaused: Boolean(room.announcement.autoPaused),
+            currentBatchRemaining: room.announcement.autoBatches?.[0]?.length || 0,
+            currentRevealedRange: formatAnnouncementRankRange(room.announcement.revealed),
+            nextBatchRange: formatAnnouncementRankRange(room.announcement.autoBatches?.[0])
         } : null
     };
 }
@@ -558,7 +652,7 @@ function isAllowedTransition(from, to) {
         BETTING_CLOSED: ["ANSWER_SET"],
         ANSWER_SET: ["RESULT"],
         RESULT: ["QUESTION_READY", "FINAL_WAITING", "ANNOUNCING"],
-        FINAL_WAITING: ["FINISHED"],
+        FINAL_WAITING: ["ANNOUNCING", "FINISHED"],
         ANNOUNCING: ["FINISHED"],
         FINISHED: []
     };
@@ -566,8 +660,21 @@ function isAllowedTransition(from, to) {
 }
 
 const app = express();
-app.use(express.json({ limit: "50kb" }));
-app.use(express.static(PUBLIC_DIR));
+app.use(express.json({ limit: "50mb" }));
+app.use(express.static(PUBLIC_DIR, {
+    etag: false,
+    lastModified: false,
+    setHeaders(response) {
+        response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+        response.setHeader("Pragma", "no-cache");
+        response.setHeader("Expires", "0");
+    }
+}));
+
+// 参加者一覧ページ（ルームIDはURLクエリで指定）
+app.get("/participants", (_request, response) => {
+    response.sendFile(path.join(PUBLIC_DIR, "participants.html"));
+});
 
 app.get("/api/participant-data", (_request, response) => {
     response.json({ dataSets: dataSetSummaries() });
@@ -579,21 +686,373 @@ app.get("/api/host/:token/questions", (request, response) => {
     response.json({ questions: room.questions, editable: !["FINAL_WAITING", "FINISHED"].includes(room.status), lockedThrough: room.status === "LOBBY" ? 0 : room.round });
 });
 
-app.get("/api/host/:token/csv/round/:round", (request, response) => {
-    const room = roomByHost(String(request.params.token || ""));
-    if (!room) return response.status(401).json({ error: "主催者認証に失敗しました" });
+// 管理パスワードで保護されたルーム一覧・削除API
+app.get("/api/admin/rooms", requireRoomAdmin, (_request, response) => {
+    const list = Object.values(rooms)
+        .map(room => ({
+            code: room.code,
+            hostToken: room.hostToken,
+            status: room.status,
+            round: Number(room.round || 1),
+            rounds: Number(room.config?.rounds || room.questions?.length || 0),
+            participantCount: Object.values(room.participants || {}).filter(item => item.joinedAt !== null).length,
+            participantDataName: room.participantDataName || "",
+            createdAt: Number(room.createdAt) || null
+        }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    response.set("Cache-Control", "no-store");
+    response.json({ rooms: list, count: list.length });
+});
 
-    const round = Number(request.params.round) || room.round;
-    const csvContent = generateRoundCsv(room, round);
+app.delete("/api/admin/rooms/:code", requireRoomAdmin, (request, response) => {
+    const roomCode = normalizeRoomCode(request.params.code);
+    if (!rooms[roomCode]) return response.status(404).json({ error: "指定したルームは存在しません。" });
+    removeRoomAndUnusedDataSet(roomCode);
+    saveAll();
+    response.json({ ok: true, deleted: 1, roomCode });
+});
 
-    const fileName = encodeURIComponent(`room_${room.code}_round_${round}_ranking.csv`);
-    response.setHeader("Content-Type", "text/csv; charset=utf-8");
-    response.setHeader("Content-Disposition", `attachment; filename="${fileName}"; filename*=UTF-8''${fileName}`);
-    response.send(csvContent);
+app.delete("/api/admin/rooms", requireRoomAdmin, (_request, response) => {
+    const roomCount = Object.keys(rooms).length;
+    const dataSetCount = Object.keys(participantStore.dataSets || {}).length;
+    resetAllRuntimeData();
+    response.json({ ok: true, deleted: roomCount, deletedDataSets: dataSetCount, reset: true });
+});
+
+// ゲーム途中再開用バックアップ。ルーム状態・参加者データ・各問の途中経過JSONを保存する。
+app.get("/api/admin/backup", requireRoomAdmin, (_request, response) => {
+    const progressFiles = {};
+    if (fs.existsSync(PROGRESS_DIR)) {
+        for (const fileName of fs.readdirSync(PROGRESS_DIR)) {
+            if (/^room_[A-Z0-9]+_round[0-9]+\.json$/.test(fileName)) {
+                progressFiles[fileName] = fs.readFileSync(path.join(PROGRESS_DIR, fileName)).toString("base64");
+            }
+        }
+    }
+    const backup = {
+        format: "bet-live-game-backup",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        rooms,
+        participantStore,
+        progressFiles
+    };
+    response.set("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.setHeader("Content-Disposition", `attachment; filename="bet-live-game-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json"`);
+    response.send(JSON.stringify(backup));
+});
+
+function restoreFromRoundProgress(progress) {
+    if (!progress || progress.format !== "bet-live-game-round-progress" || Number(progress.version) !== 1) {
+        const err = new Error("途中経過バックアップ形式が正しくありません。");
+        err.statusCode = 400;
+        throw err;
+    }
+    const roomCode = normalizeRoomCode(progress.roomCode || progress.room?.code);
+    if (!/^[A-Z0-9]{4,12}$/.test(roomCode)) {
+        const err = new Error("ルームコードが不正です。");
+        err.statusCode = 400;
+        throw err;
+    }
+    const round = Math.floor(Number(progress.round));
+    if (!Number.isSafeInteger(round) || round < 1 || round > 100) {
+        const err = new Error("ラウンド番号が不正です。");
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const timer = bettingCloseTimers.get(roomCode);
+    if (timer) clearTimeout(timer);
+    bettingCloseTimers.delete(roomCode);
+
+    if (progress.room && typeof progress.room === "object" && !Array.isArray(progress.room)) {
+        if (normalizeRoomCode(progress.room.code || roomCode) !== roomCode) {
+            const err = new Error(`ルームデータが不正です（${roomCode}）。`);
+            err.statusCode = 400;
+            throw err;
+        }
+        const restoredRoom = structuredClone(progress.room);
+        restoredRoom.code = roomCode;
+        restoredRoom.hostToken ||= createId();
+        if (!restoredRoom.status || restoredRoom.status === "ANSWER_SET") {
+            restoredRoom.status = "RESULT";
+        }
+        restoredRoom.bettingDeadlineAt = null;
+        restoredRoom.bettingCountdownStartsAt = null;
+        restoredRoom.round = round;
+
+        if (progress.dataSet && typeof progress.dataSet === "object" && !Array.isArray(progress.dataSet)) {
+            const dsId = String(progress.dataSet.id || restoredRoom.participantDataId || createId(10));
+            const restoredDataSet = structuredClone(progress.dataSet);
+            restoredDataSet.id = dsId;
+            restoredDataSet.members ||= {};
+            participantStore.dataSets[dsId] = restoredDataSet;
+            restoredRoom.participantDataId = dsId;
+        } else if (!restoredRoom.participantDataId || !participantStore.dataSets[restoredRoom.participantDataId]) {
+            const ds = createDataSet(restoredRoom.participantDataName || `復元データ (${roomCode})`, true);
+            for (const p of Object.values(restoredRoom.participants || {})) {
+                ds.members[String(p.number)] = {
+                    number: Number(p.number),
+                    name: cleanName(p.name) || `参加者${p.number}`,
+                    createdAt: Date.now()
+                };
+            }
+            restoredRoom.participantDataId = ds.id;
+            restoredRoom.participantDataName = ds.name;
+        }
+
+        const maxParticipantNum = Math.max(
+            0,
+            ...Object.values(restoredRoom.participants || {}).map(p => Number(p.number) || 0),
+            ...Object.values(participantStore.dataSets[restoredRoom.participantDataId]?.members || {}).map(m => Number(m.number) || 0)
+        );
+        participantStore.nextNumber = Math.max(
+            Number(participantStore.nextNumber) || 1,
+            Number(progress.nextNumber) || 1,
+            maxParticipantNum + 1
+        );
+        rooms[roomCode] = restoredRoom;
+    } else if (rooms[roomCode]) {
+        // 旧形式の途中経過JSON：既存ルームの該当ラウンド結果時点へ巻き戻す
+        const existing = rooms[roomCode];
+        existing.round = Math.min(existing.questions.length, Math.max(1, round));
+        existing.status = "RESULT";
+        existing.carryover = Number(progress.carryover || 0);
+        existing.lastResult = progress.result && typeof progress.result === "object"
+            ? structuredClone(progress.result)
+            : null;
+        existing.answer = existing.lastResult?.answer ?? null;
+        existing.bets = [];
+        existing.usedKeys = {};
+        existing.bettingDeadlineAt = null;
+        existing.bettingCountdownStartsAt = null;
+        existing.announcement = null;
+        existing.announcementMode = null;
+        existing.roundChoices = null;
+        existing.roundChoiceParticipantNumbers = null;
+        const dataSet = participantStore.dataSets[existing.participantDataId];
+        for (const entry of Array.isArray(progress.ranking) ? progress.ranking : []) {
+            const num = Number(entry.participantNumber);
+            if (!Number.isSafeInteger(num) || num <= 0) continue;
+            const clean = cleanName(entry.name) || `参加者${num}`;
+            const points = Number(entry.points || 0);
+            const target = existing.participants[String(num)];
+            if (target) {
+                target.points = points;
+                target.joinedAt ||= Date.now();
+            } else {
+                existing.participants[String(num)] = {
+                    number: num,
+                    name: clean,
+                    points,
+                    joinedAt: Date.now()
+                };
+                if (dataSet && !dataSet.members[String(num)]) {
+                    dataSet.members[String(num)] = { number: num, name: clean, createdAt: Date.now() };
+                }
+            }
+            participantStore.nextNumber = Math.max(Number(participantStore.nextNumber) || 1, num + 1);
+        }
+    } else {
+        // 旧形式の途中経過JSONかつサーバー上にルームが無い場合：ランキングと問題設定から再構築
+        const questions = structuredClone(questionBank);
+        while (questions.length < round) {
+            questions.push({
+                id: questions.length + 1,
+                question: `問題 ${questions.length + 1}`,
+                choices: ["選択肢1", "選択肢2"],
+                choiceSource: "custom",
+                participantNumbers: [],
+                participantBetBonus: 0,
+                rankCount: 1,
+                betDurationSeconds: 10,
+                oddsVisible: true
+            });
+        }
+        if (typeof progress.question === "string" && progress.question.trim()) {
+            questions[round - 1].question = progress.question.trim().slice(0, 300);
+        }
+        const dataSet = createDataSet(`復元データ (${roomCode})`, true);
+        const participants = {};
+        let maxNum = 0;
+        for (const entry of Array.isArray(progress.ranking) ? progress.ranking : []) {
+            const num = Number(entry.participantNumber);
+            if (!Number.isSafeInteger(num) || num <= 0) continue;
+            maxNum = Math.max(maxNum, num);
+            const clean = cleanName(entry.name) || `参加者${num}`;
+            dataSet.members[String(num)] = { number: num, name: clean, createdAt: Date.now() };
+            participants[String(num)] = {
+                number: num,
+                name: clean,
+                points: Number(entry.points || 0),
+                joinedAt: Date.now()
+            };
+        }
+        participantStore.nextNumber = Math.max(Number(participantStore.nextNumber) || 1, maxNum + 1);
+        rooms[roomCode] = {
+            code: roomCode,
+            hostToken: createId(),
+            participantDataId: dataSet.id,
+            participantDataName: dataSet.name,
+            config: {
+                initialPoints: 100,
+                rounds: questions.length,
+                choices: questions[round - 1]?.choices?.length || 2,
+                maxBet: 20
+            },
+            questions,
+            roundChoices: null,
+            roundChoiceParticipantNumbers: null,
+            status: "RESULT",
+            bettingDeadlineAt: null,
+            bettingCountdownStartsAt: null,
+            round,
+            carryover: Number(progress.carryover || 0),
+            participants,
+            bets: [],
+            answer: progress.result?.answer ?? null,
+            lastResult: progress.result && typeof progress.result === "object"
+                ? structuredClone(progress.result)
+                : null,
+            usedKeys: {},
+            createdAt: Date.now()
+        };
+    }
+
+    migrateData();
+    saveAll();
+    if (rooms[roomCode].status === "BETTING_CLOSING" && rooms[roomCode].bettingDeadlineAt) {
+        scheduleBettingClose(rooms[roomCode]);
+    }
+    emitRoomState(rooms[roomCode]);
+
+    return {
+        ok: true,
+        format: progress.format,
+        restoredRooms: 1,
+        restoredRoomCode: roomCode,
+        hostToken: rooms[roomCode].hostToken,
+        round: rooms[roomCode].round,
+        restoredDataSets: Object.keys(participantStore.dataSets || {}).length,
+        exportedAt: progress.savedAt || null
+    };
+}
+
+// 自動保存された問題ごとの途中経過JSON一覧・復元API
+app.get("/api/admin/progress", requireRoomAdmin, (_request, response) => {
+    const items = [];
+    if (fs.existsSync(PROGRESS_DIR)) {
+        for (const fileName of fs.readdirSync(PROGRESS_DIR)) {
+            if (!/^room_[A-Z0-9]+_round[0-9]+\.json$/.test(fileName)) continue;
+            try {
+                const parsed = JSON.parse(fs.readFileSync(path.join(PROGRESS_DIR, fileName), "utf8"));
+                if (parsed?.format === "bet-live-game-round-progress") {
+                    items.push({
+                        fileName,
+                        roomCode: normalizeRoomCode(parsed.roomCode || parsed.room?.code),
+                        round: Number(parsed.round || 1),
+                        savedAt: parsed.savedAt || null,
+                        question: String(parsed.question || ""),
+                        participantCount: Array.isArray(parsed.ranking) ? parsed.ranking.length : 0,
+                        hasFullSnapshot: Boolean(parsed.room)
+                    });
+                }
+            } catch {
+                // 壊れたファイルは一覧から除外
+            }
+        }
+    }
+    items.sort((a, b) => String(b.savedAt || "").localeCompare(String(a.savedAt || "")) || b.round - a.round);
+    response.set("Cache-Control", "no-store");
+    response.json({ progressFiles: items });
+});
+
+app.post("/api/admin/progress/restore", requireRoomAdmin, (request, response) => {
+    try {
+        const fileName = String(request.body?.fileName || "");
+        if (!/^room_[A-Z0-9]+_round[0-9]+\.json$/.test(fileName)) {
+            return response.status(400).json({ error: "途中経過ファイル名が不正です。" });
+        }
+        const filePath = path.join(PROGRESS_DIR, fileName);
+        if (!fs.existsSync(filePath)) {
+            return response.status(404).json({ error: "指定された途中経過ファイルが見つかりません。" });
+        }
+        const progress = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        const result = restoreFromRoundProgress(progress);
+        response.json(result);
+    } catch (error) {
+        const status = error.statusCode || 500;
+        response.status(status).json({ error: error.message || "途中経過を復元できませんでした。" });
+    }
+});
+
+// バックアップを読み込み、現在のランタイムデータを置き換えて再開する。
+app.post("/api/admin/backup/restore", requireRoomAdmin, (request, response) => {
+    try {
+        const backup = request.body;
+        if (backup?.format === "bet-live-game-round-progress") {
+            const result = restoreFromRoundProgress(backup);
+            return response.json(result);
+        }
+        if (!backup || backup.format !== "bet-live-game-backup" || backup.version !== 1 ||
+            !backup.rooms || typeof backup.rooms !== "object" || Array.isArray(backup.rooms) ||
+            !backup.participantStore || typeof backup.participantStore !== "object" ||
+            !backup.participantStore.dataSets || typeof backup.participantStore.dataSets !== "object" || Array.isArray(backup.participantStore.dataSets)) {
+            return response.status(400).json({ error: "バックアップ形式が正しくありません。" });
+        }
+        const roomEntries = Object.entries(backup.rooms);
+        if (roomEntries.length > 500) return response.status(400).json({ error: "ルーム数が上限（500件）を超えています。" });
+        for (const [code, room] of roomEntries) {
+            if (!/^[A-Z0-9]{4,12}$/.test(code) || !room || typeof room !== "object" || normalizeRoomCode(room.code || code) !== code) {
+                return response.status(400).json({ error: `ルームデータが不正です（${code}）。` });
+            }
+        }
+        const progressFiles = backup.progressFiles && typeof backup.progressFiles === "object" && !Array.isArray(backup.progressFiles) ? backup.progressFiles : {};
+        if (Object.keys(progressFiles).length > 2000) return response.status(400).json({ error: "途中経過JSONファイル数が上限を超えています。" });
+        for (const [name, encoded] of Object.entries(progressFiles)) {
+            if (!/^room_[A-Z0-9]+_round[0-9]+\.json$/.test(name) || typeof encoded !== "string" || encoded.length > 5_000_000 ||
+                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+                return response.status(400).json({ error: `バックアップ内の途中経過JSONが不正です（${name}）。` });
+            }
+            try { JSON.parse(Buffer.from(encoded, "base64").toString("utf8")); }
+            catch { return response.status(400).json({ error: `途中経過JSONを読み込めません（${name}）。` }); }
+        }
+
+        for (const code of Object.keys(rooms)) removeRoom(code);
+        for (const timer of bettingCloseTimers.values()) clearTimeout(timer);
+        bettingCloseTimers.clear();
+        rooms = structuredClone(backup.rooms);
+        participantStore = structuredClone(backup.participantStore);
+        migrateData();
+
+        if (DATA_DIR === __dirname || DATA_DIR === path.parse(DATA_DIR).root) {
+            throw new Error("DATA_DIR の指定が安全ではないため、復元を中止しました。");
+        }
+        fs.rmSync(PROGRESS_DIR, { recursive: true, force: true });
+        fs.mkdirSync(PROGRESS_DIR, { recursive: true });
+        for (const [name, encoded] of Object.entries(progressFiles)) {
+            fs.writeFileSync(path.join(PROGRESS_DIR, name), Buffer.from(encoded, "base64"));
+        }
+        saveAll();
+        for (const room of Object.values(rooms)) {
+            if (room.status === "BETTING_CLOSING" && room.bettingDeadlineAt) scheduleBettingClose(room);
+            emitRoomState(room);
+        }
+        response.json({ ok: true, restoredRooms: Object.keys(rooms).length, restoredDataSets: Object.keys(participantStore.dataSets || {}).length, exportedAt: backup.exportedAt || null });
+    } catch (error) {
+        console.error("[バックアップ復元] エラー:", error);
+        const status = error.statusCode || 500;
+        response.status(status).json({ error: `バックアップを復元できませんでした：${error.message}` });
+    }
 });
 
 app.post("/api/rooms", async (request, response) => {
     try {
+        // ローカルPCから送信された問題があればこのルームだけに適用し、未指定ならサーバーのquestions.jsonを使う。
+        const selectedQuestions = request.body.questions === undefined
+            ? structuredClone(questionBank)
+            : normalizeQuestions(request.body.questions);
         const selectedDataId = String(request.body.participantDataId || "");
         const newDataName = cleanDataName(request.body.newParticipantDataName);
         let dataSet;
@@ -634,19 +1093,36 @@ app.post("/api/rooms", async (request, response) => {
             }
         }
 
-        const roomCode = createUniqueRoomCode();
+        const requestedRoomCode = normalizeRoomCode(request.body.roomCode);
+        let roomCode;
+        if (requestedRoomCode) {
+            if (!/^[A-Z0-9]{4,12}$/.test(requestedRoomCode)) {
+                return response.status(400).json({
+                    error: "指定ルームIDは英数字4～12文字で入力してください"
+                });
+            }
+            if (rooms[requestedRoomCode]) {
+                return response.status(409).json({
+                    error: "指定したルームIDは既に使用されています"
+                });
+            }
+            roomCode = requestedRoomCode;
+        } else {
+            roomCode = createUniqueRoomCode();
+        }
         const room = {
             code: roomCode,
+            createdAt: Date.now(),
             hostToken: createId(),
             participantDataId: dataSet.id,
             participantDataName: dataSet.name,
             config: {
                 initialPoints: rawInitialPoints,
-                rounds: questionBank.length,
-                choices: questionBank[0].choices.length,
+                rounds: selectedQuestions.length,
+                choices: selectedQuestions[0].choices.length,
                 maxBet
             },
-            questions: structuredClone(questionBank),
+            questions: selectedQuestions,
             roundChoices: null,
             roundChoiceParticipantNumbers: null,
             status: "LOBBY",
@@ -675,6 +1151,7 @@ app.post("/api/rooms", async (request, response) => {
             hostToken: room.hostToken,
             participantDataName: room.participantDataName,
             url: participationUrl,
+            participantsUrl: `${baseUrl}/participants?room=${encodeURIComponent(roomCode)}`,
             qr: await QRCode.toDataURL(participationUrl)
         });
     } catch (error) {
@@ -756,6 +1233,19 @@ app.post("/api/rooms/:code/join", (request, response) => {
     });
 });
 
+app.get("/api/rooms/:code/participants", (request, response) => {
+    const room = rooms[normalizeRoomCode(request.params.code)];
+    if (!room) return response.status(404).json({ error: "ルームがありません" });
+
+    const participants = Object.values(room.participants || {})
+        .filter(participant => participant.joinedAt !== null)
+        .sort((a, b) => Number(a.number) - Number(b.number))
+        .map(participant => ({ number: participant.number, name: participant.name }));
+
+    response.set("Cache-Control", "no-store");
+    response.json({ roomCode: room.code, count: participants.length, participants });
+});
+
 app.get("/api/rooms/:code", (request, response) => {
     const room = rooms[normalizeRoomCode(request.params.code)];
     if (!room) {
@@ -770,6 +1260,7 @@ app.get("/api/health", (_request, response) => {
 
 const server = http.createServer(app);
 const io = new Server(server, {
+    maxHttpBufferSize: 3e6,
     connectionStateRecovery: {
         maxDisconnectionDuration: 120000,
         skipMiddlewares: false
@@ -997,12 +1488,34 @@ io.on("connection", socket => {
                 if (room.status !== "ANNOUNCING" || !room.announcement) {
                     throw new Error("アプリ内結果発表中ではありません");
                 }
-                const batch = room.announcement.autoBatches.shift();
-                if (!batch) throw new Error("自動発表する順位は残っていません");
-                room.announcement.revealed.push(...batch.map(person => ({ ...person, comment: "" })));
+                if (room.announcement.autoPaused) throw new Error("次のグループを発表する操作をしてください");
+                const batch = room.announcement.autoBatches?.[0];
+                if (!batch?.length) throw new Error("自動発表する順位は残っていません");
+                const person = batch.shift();
+                room.announcement.revealed.push({ ...person, comment: "" });
+                if (batch.length === 0) {
+                    room.announcement.autoBatches.shift();
+                    if (room.announcement.autoBatches.length > 0) room.announcement.autoPaused = true;
+                }
                 saveAll();
                 emitRoomState(room);
-                acknowledge({ ok: true, count: batch.length });
+                acknowledge({ ok: true, count: 1, paused: Boolean(room.announcement.autoPaused) });
+                return;
+            }
+
+            if (data.action === "continueAutoAnnouncement") {
+                if (room.status !== "ANNOUNCING" || !room.announcement) {
+                    throw new Error("アプリ内結果発表中ではありません");
+                }
+                if (!room.announcement.autoPaused || !(room.announcement.autoBatches || []).length) {
+                    throw new Error("次のグループを開始できる状態ではありません");
+                }
+                // 次の順位グループへ移る際、直前のグループの表示をクリアする。
+                room.announcement.revealed = [];
+                room.announcement.autoPaused = false;
+                saveAll();
+                emitRoomState(room);
+                acknowledge({ ok: true });
                 return;
             }
 
@@ -1027,6 +1540,7 @@ io.on("connection", socket => {
                 finalize: "RESULT",
                 next: "QUESTION_READY",
                 finish: "FINAL_WAITING",
+                prepareAnnouncement: "FINAL_WAITING",
                 startAnnouncement: "ANNOUNCING",
                 publishFinalResults: "FINISHED"
             };
@@ -1039,13 +1553,23 @@ io.on("connection", socket => {
                 throw new Error(`不正な状態遷移: ${room.status} -> ${nextStatus || data.action}`);
             }
 
+            if (data.action === "prepareAnnouncement") {
+                if (room.status !== "RESULT" || !isFinalRound(room)) throw new Error("最終問題の結果確定後に実行してください");
+                room.announcementMode = "in_app";
+            }
+
             if (data.action === "startAnnouncement") {
+                if (room.status !== "FINAL_WAITING" || (room.announcementMode && room.announcementMode !== "in_app")) {
+                    throw new Error("最終結果発表画面に進んでからランキング発表を開始してください");
+                }
                 if (!isFinalRound(room)) throw new Error("最終問題の結果確定後に実行してください");
+                // 旧データなどで発表方式が未設定でも、主催者が開始を押した場合はアプリ内方式として確定する。
+                room.announcementMode = "in_app";
                 const sorted = Object.values(room.participants)
                     .filter(p => p.joinedAt !== null)
                     .sort((a, b) => Number(b.points || 0) - Number(a.points || 0));
                 announcementSettings = normalizeAnnouncementSettings({
-                    topN: data.topN || announcementSettings.topN,
+                    topN: data.topN || announcementSettings.topN || 10,
                     comments: { ...announcementSettings.comments, ...(data.comments || {}) }
                 });
                 writeJson(ANNOUNCEMENT_SETTINGS_FILE, announcementSettings);
@@ -1060,24 +1584,9 @@ io.on("connection", socket => {
                     return { participantNumber: p.number, name: p.name, points, rank };
                 });
 
-                // 下位は順位帯ごと（10位刻み）にまとめ、上位topNは個別発表する
-                const lower = ranked.filter(person => person.rank > topN);
-                const autoGroups = new Map();
-                for (const person of lower) {
-                    // 指定順位までの最後の区間も、10順位以内のグループに分割する
-                    const groupKey = person.rank <= autoUntilRank
-                        ? `final-${Math.floor((autoUntilRank - person.rank) / 10)}`
-                        : `band-${Math.floor((person.rank - 1) / 10)}`;
-                    if (!autoGroups.has(groupKey)) autoGroups.set(groupKey, []);
-                    autoGroups.get(groupKey).push(person);
-                }
-                const autoBatches = [...autoGroups.entries()]
-                    .sort((a, b) => {
-                        const maxA = Math.max(...a[1].map(person => person.rank));
-                        const maxB = Math.max(...b[1].map(person => person.rank));
-                        return maxB - maxA;
-                    })
-                    .map(([, people]) => people.slice().sort((a, b) => b.rank - a.rank));
+                // 1〜10位は個別発表。11位以下は11〜20, 21〜30, ..., 91〜100の10人単位で区切って自動発表する。
+                // 各グループ内は順位番号の大きい人から順に発表する。
+                const autoBatches = buildLowerAnnouncementBatches(ranked, topN);
                 const comments = Object.fromEntries(
                     Object.entries(announcementSettings.comments)
                         .filter(([key]) => Number(key) >= 1 && Number(key) <= topN)
@@ -1088,6 +1597,7 @@ io.on("connection", socket => {
                     comments,
                     revealed: [],
                     autoBatches,
+                    autoPaused: false,
                     pending: ranked.filter(person => person.rank <= topN).slice().reverse()
                 };
             }
@@ -1149,6 +1659,7 @@ io.on("connection", socket => {
                 room.bettingDeadlineAt = null;
                 room.bettingCountdownStartsAt = null;
             }
+            if (data.action === "finish") room.announcementMode = "external";
             room.status = nextStatus;
             saveAll();
             emitRoomState(room);
@@ -1247,47 +1758,51 @@ function createParticipantChanges(
         });
 }
 
-function generateRoundCsv(room, roundNumber = room.round) {
-    const sorted = Object.values(room.participants)
-        .filter(p => p.joinedAt !== null)
-        .sort((a, b) => Number(b.points || 0) - Number(a.points || 0));
-
-    const rows = [
-        ["順位", "参加者番号", "参加者名", "保有ポイント", "問題番号"]
-    ];
-
-    let previousPoints = null;
-    let currentRank = 0;
-
-    sorted.forEach((p, index) => {
-        const points = Number(p.points || 0);
-        if (points !== previousPoints) {
-            currentRank = index + 1;
-        }
-        previousPoints = points;
-
-        const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
-        rows.push([
-            currentRank,
-            p.number,
-            escapeCsv(p.name),
-            points,
-            roundNumber
-        ]);
-    });
-
-    return "\uFEFF" + rows.map(r => r.join(",")).join("\r\n");
-}
-
-function saveRoundCsvFile(room) {
+function saveRoundProgressJson(room) {
     try {
-        const csvContent = generateRoundCsv(room, room.round);
-        const fileName = `${room.code}_round${room.round}.csv`;
-        const filePath = path.join(CSV_DIR, fileName);
-        fs.writeFileSync(filePath, csvContent, "utf8");
-        console.log(`CSV保存完了: ${filePath}`);
+        const participants = Object.values(room.participants || {})
+            .filter(p => p.joinedAt !== null)
+            .sort((a, b) => Number(b.points || 0) - Number(a.points || 0));
+        let previousPoints = null;
+        let currentRank = 0;
+        const ranking = participants.map((participant, index) => {
+            const points = Number(participant.points || 0);
+            if (points !== previousPoints) currentRank = index + 1;
+            previousPoints = points;
+            return {
+                rank: currentRank,
+                participantNumber: participant.number,
+                name: participant.name,
+                points
+            };
+        });
+        const roomSnapshot = structuredClone(room);
+        roomSnapshot.status = "RESULT";
+        roomSnapshot.bettingDeadlineAt = null;
+        roomSnapshot.bettingCountdownStartsAt = null;
+        const dataSet = room.participantDataId && participantStore.dataSets?.[room.participantDataId]
+            ? structuredClone(participantStore.dataSets[room.participantDataId])
+            : null;
+        const progress = {
+            format: "bet-live-game-round-progress",
+            version: 1,
+            roomCode: room.code,
+            round: Number(room.round),
+            savedAt: new Date().toISOString(),
+            question: room.questions?.[room.round - 1]?.question || "",
+            answer: room.lastResult?.answerChoice || "",
+            result: structuredClone(room.lastResult || {}),
+            carryover: Number(room.carryover || 0),
+            ranking,
+            room: roomSnapshot,
+            dataSet,
+            nextNumber: Number(participantStore.nextNumber || 1)
+        };
+        const fileName = `room_${room.code}_round${room.round}.json`;
+        writeJson(path.join(PROGRESS_DIR, fileName), progress);
+        console.log(`途中経過JSON保存完了: ${fileName}`);
     } catch (err) {
-        console.error("CSV保存エラー:", err.message);
+        console.error("途中経過JSON保存エラー:", err.message);
     }
 }
 
@@ -1332,7 +1847,7 @@ function settle(room) {
                 bettorCountByParticipant
             )
         };
-        saveRoundCsvFile(room);
+        saveRoundProgressJson(room);
         return;
     }
 
@@ -1379,7 +1894,35 @@ function settle(room) {
             bettorCountByParticipant
         )
     };
-    saveRoundCsvFile(room);
+    saveRoundProgressJson(room);
+}
+
+function buildLowerAnnouncementBatches(ranked, topN) {
+    const lower = (Array.isArray(ranked) ? ranked : [])
+        .filter(person => Number(person.rank) > topN)
+        .slice()
+        .sort((a, b) => Number(b.rank) - Number(a.rank));
+
+    const buckets = new Map();
+    for (const person of lower) {
+        const rank = Math.max(1, Number(person.rank) || 1);
+        const bucketIndex = Math.floor((rank - 1) / 20);
+        if (!buckets.has(bucketIndex)) buckets.set(bucketIndex, []);
+        buckets.get(bucketIndex).push(person);
+    }
+
+    return [...buckets.entries()]
+        .sort((a, b) => b[0] - a[0])
+        .map(([, items]) => items);
+}
+
+function formatAnnouncementRankRange(items) {
+    if (!Array.isArray(items) || items.length === 0) return "";
+    const ranks = items.map(item => Number(item.rank)).filter(Number.isFinite);
+    if (ranks.length === 0) return "";
+    const minRank = Math.min(...ranks);
+    const maxRank = Math.max(...ranks);
+    return minRank === maxRank ? `${minRank}位` : `${minRank}〜${maxRank}位`;
 }
 
 const isMainModule = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -1405,6 +1948,10 @@ export {
     calculateOdds,
     calculateCombinationOdds,
     calculateParticipantBetBonuses,
+    buildLowerAnnouncementBatches,
+    formatAnnouncementRankRange,
+    saveRoundProgressJson,
+    restoreFromRoundProgress,
     settle,
     createPublicRoomState,
     createHostRoomState

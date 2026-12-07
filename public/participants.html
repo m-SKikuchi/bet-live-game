@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>年末抜き打ちテスト - 参加者一覧</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <b>年末抜き打ちテスト</b>
+  <span id="listConnection">読み込み中...</span>
+</header>
+<main>
+  <section class="card participant-list-page">
+    <h1>参加者一覧</h1>
+    <p id="listRoomCode" class="help">ルームIDを確認しています...</p>
+    <div class="participant-list-summary">
+      <strong id="participantCount">0人</strong>
+      <span id="lastUpdated" class="help">更新待ち</span>
+    </div>
+    <label for="participantSearch">名前で検索</label>
+    <input id="participantSearch" type="search" autocomplete="off" placeholder="名前の一部を入力">
+    <p id="listMessage" class="message" aria-live="polite">参加者一覧を読み込んでいます。</p>
+    <ol id="participantList" class="public-participant-list"></ol>
+    <p class="help">この一覧は5秒ごとに自動更新されます。</p>
+  </section>
+</main>
+<script src="/participants.js"></script>
+</body>
+</html>

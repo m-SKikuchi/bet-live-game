@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>忘年会ダービー - 主催者</title>
+  <title>年末抜き打ちテスト - 主催者</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <b>忘年会ダービー 主催者</b>
+  <b>年末抜き打ちテスト 主催者</b>
   <span id="connection">接続中...</span>
 </header>
 
@@ -31,6 +31,15 @@
   <section id="createScreen" class="card">
     <h1>ルーム作成</h1>
 
+    <section class="room-id-setting" aria-labelledby="requestedRoomIdHeading">
+      <h2 id="requestedRoomIdHeading">ルームIDを指定する（任意）</h2>
+      <label for="requestedRoomId">使用したいルームID</label>
+      <input id="requestedRoomId" name="requestedRoomId" type="text" maxlength="12"
+        autocomplete="off" autocapitalize="characters" spellcheck="false"
+        placeholder="例：ABC123（空欄なら自動生成）">
+      <p class="help">ここは主催者画面の「ルーム作成」にあります。英数字4～12文字で指定できます。空欄ならランダム生成されます。同じIDが既に使われている場合は作成できません。</p>
+    </section>
+
     <div class="grid">
       <label for="points">
         初期ポイント
@@ -43,7 +52,13 @@
     </div>
 
     <p class="help">※ベット上限を指定した場合でも、最終問題は自動的に制限なし（全額ベット可能）になります。</p>
-    <p class="help">登録済みの問題をすべて使用します。ルーム作成後、ゲーム開始前に問題を編集できます。</p>
+    <p class="help">問題ファイルを指定しない場合は、サーバー上の questions.json を使用します。</p>
+    <section class="local-questions-import">
+      <h3>ローカルPCの問題JSON（任意）</h3>
+      <label for="createQuestionsJsonFile">使用するJSONファイル</label>
+      <input id="createQuestionsJsonFile" type="file" accept=".json,application/json">
+      <p class="help">指定した場合、このルームでは選択したJSONの問題を使用します。ファイル自体をGitHubに追加する必要はありません。</p>
+    </section>
 
     <label for="participantDataId">使用する参加者データ</label>
     <select id="participantDataId">
@@ -107,18 +122,13 @@
       <div class="card">
         <div class="row" style="margin-top: 14px;">
           <h2>順位（ランキング）</h2>
-          <button id="downloadCsvBtn" class="secondary compact hidden" type="button">📥 順位CSVダウンロード</button>
         </div>
         <ol id="ranking"></ol>
-        <pre id="result"></pre>
         <section id="announcementControls" class="announcement-controls hidden">
           <h3>アプリ内・最終結果発表</h3>
           <div id="announcementSetup">
-            <label>下位の自動発表を何位まで続けるか（10位刻み）
-              <input id="announcementAutoUntilRank" type="number" min="1" max="100" value="10">
-            </label>
             <label>個別発表する人数
-              <input id="announcementTopN" type="number" min="1" max="100" value="3">
+              <input id="announcementTopN" type="number" min="1" max="100" value="10">
             </label>
             <div id="announcementCommentPresets" class="announcement-comment-presets"></div>
             <div class="row announcement-settings-actions">
@@ -126,12 +136,24 @@
               <span id="announcementSettingsStatus" class="muted" aria-live="polite"></span>
             </div>
             <p class="muted">人数と順位ごとのコメントは announcement-settings.json に保存されます。人数の変更は次回の発表開始時から適用されます。発表中に変更したコメントは、これから個別発表する人に反映されます。</p>
-            <p class="muted">下位は10位刻みの順位帯ごとに約3秒間隔で自動表示します。上位は主催者が1人ずつ発表します。</p>
+            <p class="muted">下位は約3秒間隔で1人ずつ自動表示し、上位は主催者が1人ずつ個別発表します。上位の紹介中は他の順位を一時的に隠します。</p>
+          </div>
+          <div id="announcementStartControls" class="hidden">
+            <p class="help">最終問題の結果は確定しています。発表方式を選択してください。</p>
+            <div class="row announcement-mode-actions">
+              <button id="startAnnouncementBtn" type="button">最終結果発表画面へ</button>
+              <button id="externalAnnouncementBtn" type="button" class="secondary">外部発表方式にする</button>
+            </div>
+            <p id="announcementModeStatus" class="muted" aria-live="polite">アプリ内発表は、主催者が開始ボタンを押すまで待機します。</p>
+          </div>
+          <div id="externalAnnouncementControls" class="hidden">
+            <p class="help">外部発表方式です。外部ツールで順位を発表してください。終了後、参加者に最終ランキングを公開できます。</p>
+            <button id="publishExternalResultsBtn" type="button">最終結果を参加者に公開</button>
           </div>
           <div id="announcementLiveControls" class="hidden">
             <p id="announcementProgress"></p>
             <button id="revealNextBtn" type="button">次の上位者を発表</button>
-            <button id="publishAnnouncementBtn" type="button" class="secondary">最終ランキングを公開して終了</button>
+            <button id="publishAnnouncementBtn" type="button" class="hidden">全体ランキングを表示</button>
           </div>
         </section>
       </div>
@@ -150,6 +172,13 @@
             <button id="addQuestionBtn" class="secondary compact" type="button">末尾に問題を追加</button>
           </div>
         </div>
+        <div class="local-questions-import">
+          <h3>ローカルPCのJSONから問題を読み込む（任意）</h3>
+          <p class="help">ファイルを指定して読み込むと、下の問題編集欄に反映されます。内容を確認して「問題を保存」を押してください。ファイルを指定しない場合は、サーバー上の questions.json が使用されます。</p>
+          <label for="questionsJsonFile">questions.json ファイル</label>
+          <input id="questionsJsonFile" type="file" accept=".json,application/json">
+          <button id="importQuestionsJsonBtn" class="secondary" type="button">JSONを読み込む</button>
+        </div>
         <div id="questionEditor"></div>
         <button id="saveQuestionsBtn" type="button">問題を保存</button>
         <p id="questionMessage" class="message" aria-live="polite"></p>
@@ -163,15 +192,43 @@
         <img id="qr" alt="参加用QRコード">
         <p><code id="participantUrl"></code></p>
         <button id="copyParticipantUrlBtn" class="secondary" type="button">参加URLをコピー</button>
+        <hr>
+        <h3>参加者一覧ページ</h3>
+        <p class="help">参加者番号と名前を一覧で確認できるページです。ルームIDごとにURLが異なります。</p>
+        <p><code id="participantsPageUrl"></code></p>
+        <button id="copyParticipantsPageUrlBtn" class="secondary" type="button">参加者一覧URLをコピー</button>
+        <a id="openParticipantsPageLink" class="button secondary" href="#" target="_blank" rel="noopener">参加者一覧を開く</a>
       </div>
     </div>
 
     <button id="returnToCreateBtn" class="secondary" type="button">別のルームを作成</button>
   </section>
+
+  <section class="card room-admin-card" aria-labelledby="roomAdminHeading">
+    <h2 id="roomAdminHeading">ルーム管理</h2>
+    <p class="help">現在サーバーに保存されているルームを確認し、不要なルームを削除できます。管理パスワードは admin に統一されています。</p>
+    <div class="room-admin-controls">
+      <button id="loadRoomsBtn" type="button" class="secondary">ルーム一覧を表示</button>
+    </div>
+    <div class="room-admin-controls" style="margin-top:12px;">
+      <button id="downloadBackupBtn" type="button" class="secondary">途中再開用データを保存</button>
+      <label class="secondary" for="restoreBackupFile" style="display:inline-flex;align-items:center;cursor:pointer;padding:10px 14px;border:1px solid var(--border);border-radius:8px;">バックアップを選択して再開</label>
+      <input id="restoreBackupFile" type="file" accept=".json,application/json" hidden>
+    </div>
+    <p class="help">予期せぬ終了に備え、ゲーム中も定期的にバックアップを保存してください。各問題確定時に自動保存されるバックアップJSON（room_..._roundN.json）や手動保存バックアップの両方から再開できます。</p>
+    <div class="row" style="justify-content:space-between; align-items:center; margin-top:14px;">
+      <strong id="roomAdminCount">未取得</strong>
+      <button id="deleteAllRoomsBtn" type="button" class="room-admin-danger" disabled>全データを初期化</button>
+    </div>
+    <p id="roomAdminMessage" class="message" aria-live="polite"></p>
+    <div id="roomAdminList" class="room-admin-list"></div>
+    <div id="progressBackupList" class="room-admin-list"></div>
+    <p class="help">個別削除では対象ルームと、そのルームだけで使用されている参加者データセット・CSVを削除します。他ルームと共有中のデータセットは保持します。全ルーム削除では全ルーム・全参加者データセット・全CSV・参加者番号カウンターを初期状態に戻します。questions.json と announcement-settings.json は設定ファイルのため保持します。</p>
+  </section>
 </main>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/common.js"></script>
-<script src="/host.js"></script>
+<script src="/common.js?v=20261208-resumebackup2"></script>
+<script src="/host.js?v=20261208-resumebackup2"></script>
 </body>
 </html>
